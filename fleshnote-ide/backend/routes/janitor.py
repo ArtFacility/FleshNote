@@ -574,9 +574,13 @@ def _analyze_typo(plain_text: str, language: str, words_plain: str, entities: li
         if word.lower() in entity_words:
             continue
         try:
-            if spell.lookup(word.lower()):
+            # Look the word up as it appears in the text: Hunspell stores proper
+            # nouns (Saturday, April, London…) only capitalized. Lowercasing
+            # here makes correctly spelled names look wrong, and suggest() then
+            # returns the very same word — a replacement that changes nothing.
+            if spell.lookup(word):
                 continue
-            sug_list = list(spell.suggest(word.lower()))[:3]
+            sug_list = [s for s in spell.suggest(word) if s != word][:3]
             if not sug_list:
                 continue
             # Find first occurrence in plain text

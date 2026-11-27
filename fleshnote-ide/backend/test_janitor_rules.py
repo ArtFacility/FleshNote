@@ -5,6 +5,7 @@ Skips per language when the spaCy model is not downloaded."""
 import os
 import sys
 import unittest
+import warnings
 
 backend_dir = os.path.dirname(os.path.abspath(__file__))
 if backend_dir not in sys.path:
@@ -14,6 +15,15 @@ from nlp_manager import check_model_exists
 from routes import janitor as J
 from routes import hun_janitor as H
 from routes import pol_janitor as P
+
+try:
+    import phunspell
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        phunspell.Phunspell("en_US")
+    _HAS_EN_DICT = True
+except Exception:
+    _HAS_EN_DICT = False
 
 
 def flagged(fn, text, lang):
@@ -385,6 +395,32 @@ class TestLinkAll(unittest.TestCase):
         self.assertEqual(len(auto_links), 1)
         self.assertEqual(auto_links[0]["matched_text"], "Sophia")
         self.assertEqual(auto_links[0]["char_offset"], plain.rindex("Sophia"))
+
+
+@unittest.skipUnless(_HAS_EN_DICT, "English Hunspell dictionary not available")
+class TestTypoSuggestions(unittest.TestCase):
+    @staticmethod
+    def typos(text, lang="en"):
+        return J._analyze_typo(text, lang, text, [])
+
+    def test_correctly_capitalized_proper_nouns_are_not_flagged(self):
+        self.assertEqual(self.typos("Saturday, April 11, 2246"), [])
+        for text in ("We met in London in January.",
+                     "She called him John on Christmas Day."):
+            self.assertEqual(self.typos(text), [], text)
+
+    def test_real_typos_still_get_a_replacement(self):
+        cards = self.typos("We met on Saturdy in Aprl.")
+        self.assertIn("Saturdy", [c["matched_text"] for c in cards])
+        self.assertIn("Aprl", [c["matched_text"] for c in cards])
+        for card in cards:
+            self.assertNotEqual(card["replacement"], card["matched_text"], card)
+
+    def test_lowercase_proper_noun_can_still_be_capitalized(self):
+        cards = self.typos("we met on saturday")
+        saturday = [c for c in cards if c["matched_text"] == "saturday"]
+        self.assertEqual(len(saturday), 1, cards)
+        self.assertEqual(saturday[0]["replacement"], "Saturday")
 
 
 if __name__ == "__main__":
