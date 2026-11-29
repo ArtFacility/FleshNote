@@ -6,7 +6,7 @@ Supports en_US, ar, hu_HU, pl_PL and 50+ other locales.
 import json
 import sqlite3
 import os
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -113,6 +113,16 @@ def spell_check(req: SpellCheckRequest):
         return {"status": "ok", "is_correct": False, "suggestions": suggestions}
     except Exception as e:
         return {"status": "ok", "is_correct": True, "suggestions": [], "error": str(e)}
+
+
+@router.get("/api/project/spellcheck/ignore")
+def get_ignore_list(project_path: str = Query(...)):
+    """Return the project's spellcheck ignore list (for the native spellchecker)."""
+    conn = _get_db(project_path)
+    try:
+        return {"status": "ok", "ignore_list": sorted(_get_ignore_list(conn))}
+    finally:
+        conn.close()
 
 
 @router.post("/api/project/spellcheck/ignore")

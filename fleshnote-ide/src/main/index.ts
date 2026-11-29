@@ -222,6 +222,29 @@ async function backendGet(path: string) {
   return data
 }
 
+function addWordToSpellcheckDictionary(session: Electron.Session, word: string): void {
+  try {
+    if (typeof word !== 'string' || !word.trim()) return
+    session.addWordToSpellCheckerDictionary(word.trim().toLowerCase())
+  } catch (err) {
+    console.warn('Failed to add word to spellcheck dictionary:', word, err)
+  }
+}
+
+async function syncSpellcheckDictionary(
+  session: Electron.Session,
+  projectPath: string
+): Promise<void> {
+  try {
+    const data = await backendGet(
+      `/api/project/spellcheck/ignore?project_path=${encodeURIComponent(projectPath)}`
+    )
+    for (const word of data?.ignore_list ?? []) addWordToSpellcheckDictionary(session, word)
+  } catch (err) {
+    console.warn('Failed to sync spellcheck ignore list:', err)
+  }
+}
+
 // ── Splash ─────────────────────────────────────────────────────────────────
 // The main window isn't created until the Python backend answers (can be 5–10s),
 // so without this the app is a black void on launch. This frameless card pops up
@@ -757,7 +780,8 @@ app.whenReady().then(async () => {
     return await backendPost('/api/project/init', payload)
   })
 
-  ipcMain.handle('api:loadProject', async (_event, projectPath) => {
+  ipcMain.handle('api:loadProject', async (event, projectPath) => {
+    void syncSpellcheckDictionary(event.sender.session, projectPath)
     return await backendPost('/api/project/load', { project_path: projectPath })
   })
 
@@ -1708,7 +1732,8 @@ app.whenReady().then(async () => {
     return await backendPost('/api/project/spellcheck', payload)
   })
 
-  ipcMain.handle('api:spellCheckIgnore', async (_event, payload) => {
+  ipcMain.handle('api:spellCheckIgnore', async (event, payload) => {
+    if (payload?.word) addWordToSpellcheckDictionary(event.sender.session, payload.word)
     return await backendPost('/api/project/spellcheck/ignore', payload)
   })
 
