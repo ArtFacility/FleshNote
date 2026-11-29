@@ -544,16 +544,27 @@ def scan_entity_references(req: ScanReferencesRequest):
 
 @router.post("/api/project/entity/replace-references")
 def replace_entity_references(req: ReplaceReferencesRequest):
-    conn = _get_db(req.project_path)
+    import html as _html
+    import sync_core
+    from process_history import finalize_chapter_replace, prepare_chapter_for_replace
+    from routes.book_search import _display_text
+    from routes.chapters import (
+        _update_entity_appearances,
+        _update_foreshadowings,
+        _update_knowledge_offsets,
+        _update_milestone_offsets,
+        _update_relationship_offsets,
+    )
+    from routes.pentimento import _get_db as _pentimento_db, _spawn_anchor
+
+    conn = _pentimento_db(req.project_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT id, md_filename FROM chapters WHERE md_filename IS NOT NULL")
+    cursor.execute("SELECT id, md_filename FROM chapters WHERE md_filename IS NOT NULL AND deleted = 0")
     files = cursor.fetchall()
 
     short_type = _ENTITY_TYPE_TO_SHORT.get(req.entity_type, req.entity_type)
-    from routes.chapters import _update_entity_appearances, _update_foreshadowings, _update_knowledge_offsets, _update_relationship_offsets
-    from sync_core import log_change
-    
     aliases_to_add = set()
+    receipts_to_anchor = []
 
     for row in files:
         md_file = safe_md_path(os.path.join(req.project_path, "md"), row["md_filename"])
@@ -563,42 +574,65 @@ def replace_entity_references(req: ReplaceReferencesRequest):
         with open(md_file, "r", encoding="utf-8") as f:
             content = f.read()
 
-        changed = False
+        ch_count = 0
+        pairs = []
 
         def repl(match):
-            nonlocal changed
+            nonlocal ch_count
             linked_text = match.group(1)
             if linked_text in req.replacements:
                 rep_data = req.replacements[linked_text]
                 if rep_data.get("add_alias"):
                     aliases_to_add.add(rep_data.get("new_text"))
-                changed = True
+                ch_count += 1
                 new_text = rep_data.get("new_text", linked_text)
-                return f'{{{{{short_type}:{req.entity_id}|{new_text}}}}}'
+                safe_text = _html.escape(new_text, quote=False).replace("}", "&#125;")
+                pairs.append((linked_text, new_text))
+                return f'{{{{{short_type}:{req.entity_id}|{safe_text}}}}}'
             return match.group(0)
-            
+
         pattern = re.compile(r'\{\{' + re.escape(short_type) + r':' + str(req.entity_id) + r'\|([^}]*)\}\}')
         new_content = pattern.sub(repl, content)
 
-        if changed:
+        if ch_count > 0 and new_content != content:
+            receipts_to_anchor.extend(
+                prepare_chapter_for_replace(cursor, req.project_path, row["id"], sync_core.DEVICE_ID)
+            )
             with open(md_file, "w", encoding="utf-8") as f:
                 f.write(new_content)
-                
-            plain = re.sub(r'<[^>]+>', ' ', new_content)
-            plain = re.sub(r'\{\{[^}]+\}\}', '', plain)
-            word_count = len(plain.split())
-            
+
+            visible_text, _, _, _, _ = _display_text(new_content)
+            word_count = len(visible_text.split())
+
             _update_entity_appearances(cursor, row["id"], new_content)
             _update_foreshadowings(cursor, row["id"], new_content)
             _update_knowledge_offsets(cursor, row["id"], new_content)
             _update_relationship_offsets(cursor, row["id"], new_content)
-            
+            _update_milestone_offsets(cursor, row["id"], new_content)
+
             cursor.execute("UPDATE chapters SET word_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (word_count, row["id"]))
             prose_hash = hashlib.sha256(new_content.encode("utf-8")).hexdigest()
-            log_change(cursor, "chapters", row["id"], {
+            sync_core.log_change(cursor, "chapters", row["id"], {
                 "word_count": word_count,
                 "prose_hash": prose_hash,
             })
+
+            primary_old, primary_new = pairs[0]
+            receipts_to_anchor.extend(
+                finalize_chapter_replace(
+                    cursor,
+                    req.project_path,
+                    row["id"],
+                    sync_core.DEVICE_ID,
+                    primary_old,
+                    primary_new,
+                    ch_count,
+                    new_content,
+                    content,
+                    origin="entity_rename",
+                    undone=False,
+                )
+            )
 
     aliases_to_add = {a.strip() for a in aliases_to_add if isinstance(a, str) and a.strip()}
     if aliases_to_add:
@@ -620,8 +654,10 @@ def replace_entity_references(req: ReplaceReferencesRequest):
                         f"UPDATE {table} SET aliases = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (json.dumps(new_aliases), req.entity_id),
                     )
-                    log_change(cursor, table, req.entity_id, {"aliases": new_aliases})
+                    sync_core.log_change(cursor, table, req.entity_id, {"aliases": new_aliases})
 
     conn.commit()
     conn.close()
+    for rid in receipts_to_anchor:
+        _spawn_anchor(req.project_path, rid)
     return {"status": "ok"}

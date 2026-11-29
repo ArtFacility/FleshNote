@@ -45,7 +45,8 @@ import zlib
 
 MERGE_OP = "merge"
 RESTORE_OP = "restore"
-MARKER_OPS = (MERGE_OP, RESTORE_OP)   # a session's record of an event, not writing
+FIND_REPLACE_OP = "find_replace"
+MARKER_OPS = (MERGE_OP, RESTORE_OP, FIND_REPLACE_OP)   # a session's record of an event, not writing
 DEVICE_KINDS = ("desktop", "mobile")
 FOCUS_CATEGORIES = {
     "normal": "neutral",
@@ -125,6 +126,31 @@ def parse_restore_payload(text):
     except (TypeError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("restore") != 1:
+        return None
+    return data
+
+
+def find_replace_payload(query, replacement, count, prose_hash, replaced_hash,
+                         origin="book_search", undone=False) -> str:
+    """Text of a find_replace op. Like merge/restore, the session hash covers the stored string."""
+    return json.dumps({
+        "find_replace": 1,
+        "query": query,
+        "replacement": replacement,
+        "count": int(count),
+        "origin": origin,
+        "undone": bool(undone),
+        "prose_hash": prose_hash,
+        "replaced_hash": replaced_hash,
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def parse_find_replace_payload(text):
+    try:
+        data = json.loads(text or "")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("find_replace") != 1:
         return None
     return data
 
@@ -234,6 +260,61 @@ def record_restore(cur, project_path, chapter_id, device_id, from_snapshot, from
     Returns (session_id, [receipt ids to anchor])."""
     return _record_marker(cur, project_path, chapter_id, device_id, RESTORE_OP,
                           restore_payload(from_snapshot, from_time, prose_hash, replaced_hash))
+
+
+def record_find_replace(cur, project_path, chapter_id, device_id, query, replacement,
+                        count, prose_hash, replaced_hash, origin="book_search", undone=False):
+    """Record a bulk find-and-replace on this device's chain: a sealed session holding
+    one 'find_replace' op, with a 'find_replace' snapshot of the updated text.
+    Returns (session_id, [receipt ids to anchor])."""
+    return _record_marker(
+        cur, project_path, chapter_id, device_id, FIND_REPLACE_OP,
+        find_replace_payload(
+            query, replacement, count, prose_hash, replaced_hash,
+            origin=origin, undone=undone,
+        ),
+    )
+
+
+def prepare_chapter_for_replace(cur, project_path, chapter_id, device_id):
+    """Seal any open session on this chapter before disk prose changes, and store a
+    'pre_replace' safety snapshot when prose_history is enabled.
+    Returns [receipt_ids] if sealing produced a receipt to anchor."""
+    receipts = []
+    dangling = seal_own_dangling(cur, project_path, chapter_id, device_id)
+    if dangling:
+        receipts.append(dangling)
+    cur.execute("SELECT config_value FROM project_config WHERE config_key='prose_history'")
+    pcfg = cur.fetchone()
+    prose_history_on = (pcfg is None) or (str(pcfg[0]).lower() != "false")
+    if prose_history_on:
+        from routes.chapter_history import _create_snapshot
+        _create_snapshot(cur, project_path, chapter_id, "pre_replace")
+    return receipts
+
+
+def finalize_chapter_replace(cur, project_path, chapter_id, device_id, query, replacement,
+                             count, new_md, old_md, origin="book_search", undone=False):
+    """Record the post-replace Pentimento marker session (or standalone snapshot when
+    pentimento_capture is off). Must be called AFTER new_md is written & word_count updated.
+    Returns [receipt_ids] to anchor after commit."""
+    prose_hash = hashlib.sha256((new_md or "").encode("utf-8")).hexdigest()
+    replaced_hash = hashlib.sha256((old_md or "").encode("utf-8")).hexdigest()
+    cur.execute("SELECT config_value FROM project_config WHERE config_key='pentimento_capture'")
+    capture = cur.fetchone()
+    if capture is not None and str(capture[0]).lower() == "false":
+        cur.execute("SELECT config_value FROM project_config WHERE config_key='prose_history'")
+        pcfg = cur.fetchone()
+        prose_history_on = (pcfg is None) or (str(pcfg[0]).lower() != "false")
+        if prose_history_on:
+            from routes.chapter_history import _create_snapshot
+            _create_snapshot(cur, project_path, chapter_id, FIND_REPLACE_OP)
+        return []
+    _sid, receipts = record_find_replace(
+        cur, project_path, chapter_id, device_id, query, replacement,
+        count, prose_hash, replaced_hash, origin=origin, undone=undone,
+    )
+    return receipts
 
 
 def _record_marker(cur, project_path, chapter_id, device_id, op_type, payload):

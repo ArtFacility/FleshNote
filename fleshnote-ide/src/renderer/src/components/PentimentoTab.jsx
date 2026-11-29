@@ -37,6 +37,100 @@ function fmtDuration(ms) {
 const countWords = (s) => { const t = (s || '').trim(); return t ? t.split(/\s+/).filter(Boolean).length : 0 }
 const NBSP = / /g
 
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function alignQueryRanges(before, after, query, replacement) {
+  if (!query) return null
+  const re = new RegExp(escapeRegex(query), 'gi')
+  const matches = []
+  let m
+  while ((m = re.exec(before)) !== null) {
+    matches.push([m.index, m.index + m[0].length])
+    if (m[0].length === 0) break
+  }
+  if (!matches.length) return null
+
+  const repLen = (replacement || '').length
+  const gaps = []
+  let pos = 0
+  for (const [s, e] of matches) {
+    gaps.push(before.slice(pos, s))
+    pos = e
+  }
+  gaps.push(before.slice(pos))
+
+  if (!after.startsWith(gaps[0]) || !after.endsWith(gaps[gaps.length - 1])) return null
+
+  const afterSpans = []
+  let cursor = gaps[0].length
+  for (let i = 1; i < gaps.length; i++) {
+    const gap = gaps[i]
+    let nextGapIdx
+    if (i === gaps.length - 1) {
+      nextGapIdx = after.length - gap.length
+    } else if (gap.length > 0) {
+      // Check expected position first (works for equal-length & case-preserving replacements)
+      const exactAtRep = cursor + repLen
+      if (after.slice(exactAtRep, exactAtRep + gap.length) === gap) {
+        nextGapIdx = exactAtRep
+      } else {
+        nextGapIdx = after.indexOf(gap, cursor)
+      }
+    } else {
+      nextGapIdx = cursor + repLen
+    }
+    if (nextGapIdx < cursor) return null
+    if (nextGapIdx > cursor) afterSpans.push([cursor, nextGapIdx])
+    cursor = nextGapIdx + gap.length
+  }
+  if (cursor !== after.length) return null
+  return { beforeSpans: matches, afterSpans }
+}
+
+function computeFindReplaceHighlights(beforeParas, afterParas, meta) {
+  const beforeHighlights = new Map()
+  const afterHighlights = new Map()
+  const count = Math.max(beforeParas.length, afterParas.length)
+  for (let p = 0; p < count; p++) {
+    const b = beforeParas[p] ?? ''
+    const a = afterParas[p] ?? ''
+    if (b === a) continue
+
+    const aligned = alignQueryRanges(b, a, meta?.query, meta?.replacement)
+    if (aligned) {
+      if (aligned.beforeSpans.length) beforeHighlights.set(p, aligned.beforeSpans)
+      if (aligned.afterSpans.length) afterHighlights.set(p, aligned.afterSpans)
+      continue
+    }
+
+    // Fallback: common prefix/suffix trim for multi-variant / partial replacements
+    let pre = 0
+    const minLen = Math.min(b.length, a.length)
+    while (pre < minLen && b[pre] === a[pre]) pre++
+    let suf = 0
+    while (suf < minLen - pre && b[b.length - 1 - suf] === a[a.length - 1 - suf]) suf++
+    if (pre < b.length - suf) beforeHighlights.set(p, [[pre, b.length - suf]])
+    if (pre < a.length - suf) afterHighlights.set(p, [[pre, a.length - suf]])
+  }
+  return { beforeHighlights, afterHighlights }
+}
+
+function renderHighlightedParagraph(text, ranges, className) {
+  if (!ranges || !ranges.length) return text
+  const parts = []
+  let pos = 0
+  for (let i = 0; i < ranges.length; i++) {
+    const [s, e] = ranges[i]
+    if (s > pos) parts.push(text.slice(pos, s))
+    if (e > s) parts.push(<span key={i} className={className}>{text.slice(s, e)}</span>)
+    pos = Math.max(pos, e)
+  }
+  if (pos < text.length) parts.push(text.slice(pos))
+  return parts
+}
+
 // Stable per-device accent color from the device id (multi-device process view).
 function deviceColor(id) {
   let h = 0
@@ -268,6 +362,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   const [eventStep, setEventStep] = useState(null)
   const [caretPara, setCaretPara] = useState(null)
   const [caretOffset, setCaretOffset] = useState(0)
+  const [glowState, setGlowState] = useState(null)
 
   const simTimerRef = useRef(null)
   const activeParaRef = useRef(null)
@@ -288,7 +383,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         lastSessionDevice = step.deviceId || null
         lastDeviceInfo = step.device || null
         lastFocus = step.focus || null
-      } else if (step.type === 'set') {
+      } else if (step.type === 'set' || step.type === 'find_replace_glow') {
         nextParas = [...step.paras]
       } else if (step.type === 'edit') {
         if (step.kind === 'add') {
@@ -312,6 +407,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setEventText('')
     setEventStep(null)
     setCaretPara(null)
+    setGlowState(null)
   }, [])
 
   const startSimulation = useCallback(async () => {
@@ -370,6 +466,8 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           isMerge: s.kind === 'merge' || !!sess?.is_merge,
           isRestore: s.kind === 'restore' || !!sess?.is_restore,
           restoredFrom: sess?.restored_from || null,
+          isFindReplace: s.kind === 'find_replace' || !!sess?.is_find_replace,
+          findReplaceMeta: sess?.find_replace || null,
           focus: focusMeta,
         })
       }
@@ -460,7 +558,52 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             currentParas = [...restored]
             continue
           }
+          if (snap.isFindReplace) {
+            const parent = parents[i]
+            if (parent >= 0 && parent !== i - 1) {
+              const parentParas = parasFor(parent)
+              if (parentParas.join('\n') !== currentParas.join('\n')) {
+                sessionStep(t('pentimento.branchSwitch', 'From an earlier version'), snap.device_id, { branch: true })
+                steps.push({ type: 'set', paras: [...parentParas] })
+                currentParas = [...parentParas]
+              }
+            }
+            const afterParas = parasFor(i)
+            const meta = snap.findReplaceMeta || {}
+            const { beforeHighlights, afterHighlights } = computeFindReplaceHighlights(currentParas, afterParas, meta)
+            const frTitle = meta.undone
+              ? t('pentimento.findReplaceUndoneStep', 'Find & replace undone')
+              : meta.origin === 'entity_rename'
+                ? t('pentimento.entityRenameStep', 'Entity renamed')
+                : t('pentimento.findReplaceStep', 'Find & replaced')
+            const countSuffix = meta.count > 0 ? ` (${meta.count})` : ''
+            const notice = meta.query
+              ? `"${meta.query}" → "${meta.replacement ?? ''}"${countSuffix}`
+              : null
+            sessionStep(frTitle, snap.device_id, { findReplace: true, notice, meta })
+            steps.push({
+              type: 'find_replace_glow',
+              phase: 'before',
+              paras: [...currentParas],
+              highlights: beforeHighlights,
+              banner: notice ? `${frTitle} · ${notice}` : frTitle,
+              meta,
+            })
+            steps.push({
+              type: 'find_replace_glow',
+              phase: 'after',
+              paras: [...afterParas],
+              highlights: afterHighlights,
+              banner: notice ? `${frTitle} · ${notice}` : frTitle,
+              meta,
+            })
+            currentParas = [...afterParas]
+            continue
+          }
           const targetProse = cleanProse(snap.html)
+          if (!snap.session_id && !snap.isMerge && currentParas.join('\n') === targetProse) {
+            continue
+          }
           if (snap.isLive && currentParas.join('\n') === targetProse) {
             continue
           }
@@ -543,6 +686,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       setEventStep(null)
       setCaretPara(null)
       setCaretOffset(0)
+      setGlowState(null)
       setSimMode(true)
 
       setTimeout(() => {
@@ -568,6 +712,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setSimMode(false)
     setSimSteps([])
     setSimParas([])
+    setGlowState(null)
   }, [])
 
   const restartSimulation = useCallback(() => {
@@ -584,6 +729,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setEventStep(null)
     setCaretPara(null)
     setCaretOffset(0)
+    setGlowState(null)
 
     setTimeout(() => {
       setIsPlaying(true)
@@ -594,11 +740,11 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setIsPlaying(prev => !prev)
   }, [])
 
-  // Timeline ticks where writing moves to another device, merges, restores, or enters Focus Mode.
+  // Timeline ticks where writing moves to another device, merges, restores, find-and-replaces, or enters Focus Mode.
   const deviceMarks = useMemo(() => {
     if (!simSteps || !simSteps.length) return []
     return simSteps.map((st, index) => ({ st, index }))
-      .filter(({ st }) => st.type === 'session' && (st.deviceChanged || st.branch || st.merge || st.restore || st.focus))
+      .filter(({ st }) => st.type === 'session' && (st.deviceChanged || st.branch || st.merge || st.restore || st.findReplace || st.focus))
       .map(({ st, index }) => {
         const focusDesc = st.focus
           ? `${st.focus.modeLabel} (${st.focus.categoryLabel})${st.focus.goal ? ` · ${st.focus.goal}w` : ''}`
@@ -609,12 +755,14 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           isFocus: !!st.focus,
           color: st.restore
             ? 'var(--accent-amber)'
-            : st.merge
-              ? 'var(--accent-purple)'
-              : st.focus
-                ? st.focus.theme.tick
-                : deviceColor(st.deviceId),
-          title: [st.device?.name, st.label, focusDesc].filter(Boolean).join(' · '),
+            : st.findReplace
+              ? 'var(--accent-blue, #4ea1d3)'
+              : st.merge
+                ? 'var(--accent-purple)'
+                : st.focus
+                  ? st.focus.theme.tick
+                  : deviceColor(st.deviceId),
+          title: [st.device?.name, st.label, st.notice, focusDesc].filter(Boolean).join(' · '),
         }
       })
   }, [simSteps])
@@ -707,7 +855,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       const focusBanner = f
         ? `${step.label} · ${f.modeLabel} (${f.categoryLabel})${f.goal ? ` · ${f.goal}w` : ''}${f.completed ? ' ✓' : ''}`
         : null
-      setEventText(step.restore
+      setEventText((step.restore || step.findReplace)
         ? [step.label, step.notice].filter(Boolean).join(' · ')
         : focusBanner
           ? (step.device && (step.deviceChanged || step.branch || step.merge) ? `${step.device.name} · ${focusBanner}` : focusBanner)
@@ -719,18 +867,48 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       setHudDeviceInfo(step.device || null)
       setHudFocus(f || null)
       setCaretPara(null)
+      setGlowState(null)
+      const waitMs = step.findReplace
+        ? Math.max(180, 350 / speedMultiplier)
+        : (step.restore ? 2500 : f ? 1250 : 1000) / speedMultiplier
       simTimerRef.current = setTimeout(() => {
-        setEventText('')
-        setEventStep(null)
+        if (!step.findReplace) {
+          setEventText('')
+          setEventStep(null)
+        }
         setCurrentStepIndex(prev => prev + 1)
         setCurrentOpCharIndex(0)
-      }, (step.restore ? 2500 : f ? 1250 : 1000) / speedMultiplier)
+      }, waitMs)
+      return
+    }
+
+    if (step.type === 'find_replace_glow') {
+      setSimParas([...step.paras])
+      setCaretPara(null)
+      setGlowState({ phase: step.phase, highlights: step.highlights })
+      if (step.banner) {
+        setEventText(step.banner)
+        setEventStep({ findReplace: true, meta: step.meta })
+      }
+      const holdMs = step.phase === 'before'
+        ? Math.max(250, 900 / speedMultiplier)
+        : Math.max(300, 1150 / speedMultiplier)
+      simTimerRef.current = setTimeout(() => {
+        if (step.phase === 'after') {
+          setGlowState(null)
+          setEventText('')
+          setEventStep(null)
+        }
+        setCurrentStepIndex(prev => prev + 1)
+        setCurrentOpCharIndex(0)
+      }, holdMs)
       return
     }
 
     if (step.type === 'set') {
       setSimParas([...step.paras])
       setCaretPara(null)
+      setGlowState(null)
       setCurrentStepIndex(prev => prev + 1)
       setCurrentOpCharIndex(0)
       return
@@ -813,6 +991,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     if (eventStep?.restore) {
       return { background: 'rgba(217, 151, 63, 0.16)', border: '1px solid rgba(217, 151, 63, 0.45)', color: '#ebc078' }
     }
+    if (eventStep?.findReplace) {
+      return { background: 'rgba(78, 161, 211, 0.16)', border: '1px solid rgba(78, 161, 211, 0.48)', color: '#8ad0f7' }
+    }
     if (eventStep?.focus?.theme) {
       const th = eventStep.focus.theme
       return { background: th.badgeBg, border: `1px solid ${th.badgeBorder}`, color: th.badgeText }
@@ -840,6 +1021,28 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         @keyframes fadeIn {
           from { opacity: 0; transform: translateY(-4px); }
           to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes pentiGlowOld {
+          0%, 100% { box-shadow: 0 0 0 1px rgba(217, 151, 63, 0.45), 0 0 12px rgba(217, 151, 63, 0.3); }
+          50% { box-shadow: 0 0 0 1px rgba(217, 151, 63, 0.85), 0 0 18px rgba(217, 151, 63, 0.55); }
+        }
+        @keyframes pentiGlowNew {
+          0% { box-shadow: 0 0 0 2px rgba(78, 161, 211, 0.9), 0 0 22px rgba(78, 161, 211, 0.65); background: rgba(78, 161, 211, 0.35); }
+          100% { box-shadow: 0 0 0 1px rgba(78, 161, 211, 0.45), 0 0 10px rgba(78, 161, 211, 0.25); background: rgba(78, 161, 211, 0.2); }
+        }
+        .penti-fr-glow-old {
+          background: rgba(217, 151, 63, 0.25);
+          color: #f6d58f;
+          border-radius: 2px;
+          padding: 0 2px;
+          animation: pentiGlowOld 0.8s ease-in-out infinite;
+        }
+        .penti-fr-glow-new {
+          background: rgba(78, 161, 211, 0.22);
+          color: #b7e4ff;
+          border-radius: 2px;
+          padding: 0 2px;
+          animation: pentiGlowNew 0.9s ease-out forwards;
         }
       `}</style>
 
@@ -939,6 +1142,8 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
                   }} />
                 )
                 const runes = renderSrcRunes(srcTallies[idx])
+                const glowRanges = glowState?.highlights?.get(idx)
+                const glowClass = glowState?.phase === 'before' ? 'penti-fr-glow-old' : 'penti-fr-glow-new'
                 if (caretPara === idx) {
                   const off = Math.max(0, Math.min(caretOffset, paraText.length))
                   return (
@@ -950,7 +1155,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
                 }
                 return (
                   <p key={idx} style={{ position: 'relative', marginBottom: 12 }}>
-                    {paraText || <span style={{ opacity: 0.3 }}>·</span>}
+                    {glowRanges
+                      ? renderHighlightedParagraph(paraText, glowRanges, glowClass)
+                      : (paraText || <span style={{ opacity: 0.3 }}>·</span>)}
                     {/* idle caret trails the last paragraph when nothing is being typed */}
                     {caretPara === null && idx === simParas.length - 1 ? caret : null}
                     {runes}
