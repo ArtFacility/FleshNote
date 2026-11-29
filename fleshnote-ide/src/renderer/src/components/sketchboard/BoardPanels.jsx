@@ -294,6 +294,7 @@ function EntityRow({ entity, onClick, draggable, active }) {
   return (
     <div
       className={`sk-entity-row${active ? ' active' : ''}`}
+      onMouseDown={draggable ? undefined : (e) => e.preventDefault()}
       onClick={onClick}
       draggable={draggable}
       onDragStart={
