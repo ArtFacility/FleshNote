@@ -96,6 +96,7 @@ jobs:
           python -m pip install -r requirements_build.txt
           python -m pip install --no-deps huspacy==0.12.1
           python -m pip install pytest
+          python -m spacy download en_core_web_sm
 
       - name: Fetch WordNet data for janitor tests
         working-directory: fleshnote-ide/backend

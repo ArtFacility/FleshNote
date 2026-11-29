@@ -110,7 +110,7 @@ class TestVaultExport(unittest.TestCase):
         self.assertTrue(any(f.endswith(".md") for f in os.listdir(os.path.join(final, "Quick Notes"))))
         self.assertTrue(os.path.isfile(os.path.join(final, "Twists & Secrets", "The Betrayal.md")))
         self.assertTrue(os.path.isfile(os.path.join(final, "Project Overview.md")))
-        self.assertEqual(os.listdir(os.path.join(final, "attachments")), [self.icon_file, self.gallery_file])
+        self.assertCountEqual(os.listdir(os.path.join(final, "attachments")), [self.icon_file, self.gallery_file])
 
     def test_chapter_wiki_links_and_callouts(self):
         final, _ = self._obsidian_export()
