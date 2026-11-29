@@ -21,7 +21,7 @@ function fmtDateTime(iso) {
   } catch { return '' }
 }
 
-const KIND_ACCENT = { session: '#3fa093', manual: 'var(--accent-amber)', pre_restore: 'var(--text-tertiary)', pre_link: 'var(--text-tertiary)', merge: 'var(--accent-purple)', sync: 'var(--text-tertiary)', restore: 'var(--accent-amber)' }
+const KIND_ACCENT = { session: '#3fa093', manual: 'var(--accent-amber)', pre_restore: 'var(--text-tertiary)', pre_replace: 'var(--text-tertiary)', pre_link: 'var(--text-tertiary)', merge: 'var(--accent-purple)', sync: 'var(--text-tertiary)', restore: 'var(--accent-amber)', find_replace: 'var(--accent-blue, #4ea1d3)' }
 
 export default function HistoryPanel({
   projectPath, activeChapter, isCollapsed, onToggle, onRestored, onBeforeSnapshot, onBeforeRestore, onAfterRestore,
@@ -105,9 +105,11 @@ export default function HistoryPanel({
   const kindLabel = useCallback((s, isBaseline = false) => {
     if (s.kind === 'manual') return s.label ? `${t('history.pinned', 'Pinned')} · ${s.label}` : t('history.pinned', 'Pinned')
     if (s.kind === 'pre_restore') return t('history.beforeRestore', 'Before restore')
+    if (s.kind === 'pre_replace') return t('history.beforeReplace', 'Before find & replace')
     if (s.kind === 'pre_link') return t('history.beforeLinking', 'Before names were linked')
     if (s.kind === 'merge') return t('history.merged', 'Copies merged')
     if (s.kind === 'restore') return t('history.restoredVersion', 'Older version restored')
+    if (s.kind === 'find_replace') return t('history.findReplaced', 'Find & replaced')
     if (s.kind === 'sync') return t('history.fromSync', 'From another device')
     const base = isBaseline && s.session_num
       ? t('pentimento.sessionStart', 'Session {{n}} — start', { n: s.session_num })

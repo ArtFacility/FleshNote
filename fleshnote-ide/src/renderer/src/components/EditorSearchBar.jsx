@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
-export default function EditorSearchBar({ editor, initialMode, onClose }) {
+export default function EditorSearchBar({ editor, initialMode, onClose, onOpenBookSearch }) {
   const { t } = useTranslation()
   const [searchTerm, setSearchTerm] = useState('')
   const [replaceTerm, setReplaceTerm] = useState('')
@@ -59,6 +59,14 @@ export default function EditorSearchBar({ editor, initialMode, onClose }) {
     setSearchTerm('')
     setReplaceTerm('')
     onClose()
+  }
+
+  const handleOpenBookSearch = () => {
+    const q = searchTerm
+    const r = replaceTerm
+    const rep = showReplace
+    handleClose()
+    onOpenBookSearch?.({ query: q, showReplace: rep, replacement: r })
   }
 
   const handleReplaceCurrent = () => {
@@ -176,6 +184,18 @@ export default function EditorSearchBar({ editor, initialMode, onClose }) {
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
+          {onOpenBookSearch && (
+            <button
+              onClick={handleOpenBookSearch}
+              title={t('editor.searchAcrossBook', 'Find & replace across book (Ctrl+Shift+F)')}
+              style={btnStyle}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+              </svg>
+            </button>
+          )}
           <button
             onClick={handleClose}
             title={t('editor.closeSearch', 'Close (Esc)')}

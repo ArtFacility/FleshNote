@@ -3,36 +3,82 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 18px 24px 32px;
+    gap: 16px;
+    padding: 18px 28px 36px;
     overflow: auto;
     font-family: var(--font-mono);
     color: var(--text-primary);
 }
 
-.book-search-window {
-    align-self: flex-start;
+.book-search-toolbar {
     position: sticky;
     top: 0;
     z-index: 5;
+    width: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px 14px;
+    gap: 10px;
+    padding: 12px 16px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     border-radius: 2px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-.book-search-window-row {
+.book-search-toolbar-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    width: 100%;
+}
+
+.book-search-toolbar-flags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border-subtle);
+}
+
+.book-search-field-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.book-search-input {
+    background: var(--bg-deep);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+    padding: 6px 10px;
+    border-radius: 2px;
+    outline: none;
+    width: 240px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    transition: border-color 0.15s ease;
+}
+
+.book-search-input:focus {
+    border-color: var(--accent-amber);
+}
+
+.book-search-replace-group .book-search-input {
+    width: 220px;
+}
+
+.book-search-toolbar-spacer {
+    flex: 1;
+    min-width: 8px;
+}
+
+.book-search-toolbar-right {
     display: flex;
     align-items: center;
     gap: 8px;
-}
-
-.book-search-replace-row {
-    padding-left: 26px;
 }
 
 .book-search-action {
@@ -43,13 +89,20 @@
     cursor: pointer;
     font-family: var(--font-mono);
     font-size: 11px;
-    padding: 5px 10px;
+    padding: 6px 12px;
     white-space: nowrap;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.book-search-action--primary {
+    border-color: rgba(217, 160, 64, 0.45);
+    color: var(--accent-amber);
 }
 
 .book-search-action:hover:not(:disabled) {
     border-color: var(--accent-amber);
     color: var(--accent-amber);
+    background: rgba(217, 160, 64, 0.08);
 }
 
 .book-search-action:disabled {
@@ -57,17 +110,130 @@
     cursor: default;
 }
 
+.book-search-close-btn {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    padding: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.book-search-close-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+}
+
+/* Custom styled checkboxes */
+.book-search-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.book-search-check:hover {
+    color: var(--text-primary);
+}
+
+.book-search-check input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+}
+
+.book-search-check-box {
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-deep);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.book-search-check input:checked + .book-search-check-box {
+    background: var(--accent-amber);
+    border-color: var(--accent-amber);
+}
+
+.book-search-check input:checked + .book-search-check-box::after {
+    content: '';
+    width: 4px;
+    height: 8px;
+    border: solid var(--bg-deep);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.book-search-check input:focus-visible + .book-search-check-box {
+    outline: 1px solid var(--accent-amber);
+    outline-offset: 2px;
+}
+
+.book-search-chapter-check {
+    margin-left: 8px;
+}
+
+.book-search-case-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.book-search-flag-label {
+    font-size: 10px;
+    color: var(--text-tertiary);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-right: 4px;
+}
+
+.book-search-seg-btn {
+    background: var(--bg-deep);
+    border: 1px solid var(--border-default);
+    border-radius: 2px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 3px 8px;
+}
+
+.book-search-seg-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--text-tertiary);
+}
+
+.book-search-seg-btn.active {
+    border-color: var(--accent-amber);
+    color: var(--accent-amber);
+    background: rgba(217, 160, 64, 0.12);
+}
+
 .book-search-count {
     color: var(--text-tertiary);
-    font-size: 10px;
-    min-width: 40px;
+    font-size: 11px;
+    min-width: 36px;
     text-align: center;
 }
 
 .book-search-replaced-note {
     color: var(--accent-amber);
     font-size: 10px;
-    opacity: 0.8;
+    opacity: 0.9;
 }
 
 .book-search-results {
@@ -89,6 +255,7 @@
 .book-search-results-title {
     display: flex;
     align-items: baseline;
+    flex-wrap: wrap;
     gap: 10px;
     font-size: 13px;
     font-weight: 600;
@@ -97,6 +264,7 @@
 }
 
 .book-search-count-label,
+.book-search-selected-label,
 .book-search-truncated {
     color: var(--text-tertiary);
     font-size: 10px;
@@ -105,24 +273,38 @@
     text-transform: none;
 }
 
+.book-search-selected-label {
+    color: var(--accent-amber);
+}
+
 .book-search-truncated {
     color: var(--accent-amber);
 }
 
 .book-search-results-actions {
     display: flex;
-    gap: 6px;
+    align-items: center;
+    gap: 10px;
 }
 
 .book-search-empty,
-.book-search-error {
-    padding: 24px 0;
+.book-search-error,
+.book-search-notice {
+    padding: 14px 0;
     color: var(--text-tertiary);
     font-size: 12px;
 }
 
+.book-search-empty {
+    padding: 24px 0;
+}
+
 .book-search-error {
     color: var(--accent-red, #d94a4a);
+}
+
+.book-search-notice {
+    color: var(--accent-amber);
 }
 
 .book-search-results-list {
@@ -136,11 +318,16 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    transition: opacity 0.15s ease;
+}
+
+.book-search-group--skipped {
+    opacity: 0.45;
 }
 
 .book-search-group-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 10px;
     padding-bottom: 6px;
     border-bottom: 1px dashed var(--border-subtle);

@@ -30,7 +30,8 @@ from typing import List, Optional
 import sync_core
 from sync_core import log_change
 from project_io import safe_md_path
-from process_history import (RESTORE_OP, parse_restore_payload, record_restore,
+from process_history import (FIND_REPLACE_OP, RESTORE_OP, parse_find_replace_payload,
+                             parse_restore_payload, record_restore,
                              remember_removed, seal_own_dangling)
 from routes.chapters import (
     _get_db,
@@ -192,6 +193,11 @@ def history_list(req: ChapterScoped):
     restores = {r["session_id"]: parse_restore_payload(r["text_content"]) or {}
                 for r in cur.fetchall()}
     cur.execute(
+        "SELECT session_id, text_content FROM pentimento_ops WHERE chapter_id=? AND op_type=?",
+        (req.chapter_id, FIND_REPLACE_OP))
+    find_replaces = {r["session_id"]: parse_find_replace_payload(r["text_content"]) or {}
+                     for r in cur.fetchall()}
+    cur.execute(
         "SELECT ps.id, ps.device_id, ps.device_kind, ps.session_num, ps.start_time, ps.end_time, "
         "       ps.session_hash, ps.previous_session_hash, "
         "       ps.focus_mode, ps.focus_category, ps.focus_goal, ps.focus_completed, "
@@ -206,6 +212,8 @@ def history_list(req: ChapterScoped):
         "previous_session_hash": r["previous_session_hash"], "is_merge": bool(r["is_merge"]),
         "is_restore": r["id"] in restores,
         "restored_from": restores.get(r["id"], {}).get("from_time"),
+        "is_find_replace": r["id"] in find_replaces,
+        "find_replace": find_replaces.get(r["id"]),
         "focus_mode": r["focus_mode"], "focus_category": r["focus_category"],
         "focus_goal": r["focus_goal"],
         "focus_completed": bool(r["focus_completed"]) if r["focus_completed"] is not None else None,

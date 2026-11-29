@@ -34,6 +34,7 @@ from process_history import (MARKER_OPS, chain_hash, chain_head, device_director
                              fork_point, next_session_num, op_fingerprint, remember_removed)
 
 router = APIRouter()
+_MARKER_PH = ",".join("?" for _ in MARKER_OPS)
 
 NIGHT_START, NIGHT_END = 0, 6  # local hours counted as "after midnight"
 REVISION_MIN_CHARS = 6         # a delete run this big counts as a "revision" (~a word),
@@ -746,7 +747,7 @@ def heatmap(req: ChapterDeviceScoped):
         "SELECT o.session_id AS session_id, o.op_type AS op_type, o.para_index AS para_index, "
         "       o.length AS length, o.duration_ms AS duration_ms, o.timestamp AS timestamp "
         "FROM pentimento_ops o LEFT JOIN pentimento_sessions ps ON ps.id = o.session_id "
-        f"WHERE o.chapter_id=?{device_filter} AND {_FLAT_OPS} AND o.op_type NOT IN (?,?)",
+        f"WHERE o.chapter_id=?{device_filter} AND {_FLAT_OPS} AND o.op_type NOT IN ({_MARKER_PH})",
         (req.chapter_id, device, *MARKER_OPS) if device else (req.chapter_id, *MARKER_OPS))
     for o in cur.fetchall():
         _accumulate(paras, o["para_index"], o["op_type"], o["length"] or 0,
@@ -813,7 +814,7 @@ def get_ops(req: ChapterDeviceScoped):
         "       o.char_offset AS char_offset, o.length AS length, o.text_content AS text_content, "
         "       o.duration_ms AS duration_ms, o.timestamp AS timestamp, o.source AS source "
         "FROM pentimento_ops o LEFT JOIN pentimento_sessions ps ON ps.id = o.session_id "
-        f" WHERE o.chapter_id=? {device_filter} AND {_FLAT_OPS} AND o.op_type NOT IN (?,?)"
+        f" WHERE o.chapter_id=? {device_filter} AND {_FLAT_OPS} AND o.op_type NOT IN ({_MARKER_PH})"
         " ORDER BY o.timestamp, o.rowid",
         params)
     ops = [{
@@ -862,11 +863,11 @@ def summary(req: ProjectScoped):
     typed_words = deleted_words = total_time_ms = 0
     day_ms = night_ms = 0
 
-    cur.execute("""
+    cur.execute(f"""
         SELECT ps.device_id AS device_id, o.op_type AS op_type, o.length AS length,
                o.text_content AS text_content, o.duration_ms AS duration_ms, o.timestamp AS timestamp
         FROM pentimento_ops o JOIN pentimento_sessions ps ON ps.id = o.session_id
-        WHERE o.op_type NOT IN (?,?)
+        WHERE o.op_type NOT IN ({_MARKER_PH})
     """, MARKER_OPS)
     device_totals: dict = {}
     for o in cur.fetchall():
@@ -970,10 +971,10 @@ def compact(req: CompactRequest):
     cutoff = (datetime.datetime.now() - datetime.timedelta(days=req.older_than_days)).isoformat()
     conn = _get_db(req.project_path)
     cur = conn.cursor()
-    # Merge and restore sessions are one marker op whose text is the record itself: never compacted.
+    # Merge, restore, and find_replace sessions are one marker op whose text is the record itself: never compacted.
     cur.execute(
         "SELECT id FROM pentimento_sessions WHERE start_time < ? AND summary_json IS NULL "
-        "AND id NOT IN (SELECT session_id FROM pentimento_ops WHERE op_type IN (?,?))",
+        f"AND id NOT IN (SELECT session_id FROM pentimento_ops WHERE op_type IN ({_MARKER_PH}))",
         (cutoff, *MARKER_OPS))
     session_ids = [r["id"] for r in cur.fetchall()]
 

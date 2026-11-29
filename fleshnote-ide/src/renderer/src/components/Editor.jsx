@@ -193,7 +193,8 @@ export default function Editor({
   onJanitorTrigger,   // called when 100-word boundary crossed or 10s idle
   pulseRefreshKey,    // bumps after each Janitor run: the Pulse gutter refetches its scores
   onEffectiveTimeChange, // called when cursor time changes
-  onUserEdit          // called when the user edits the document (excluding programmatic/Link All changes)
+  onUserEdit,         // called when the user edits the document (excluding programmatic/Link All changes)
+  onOpenBookSearch    // called to switch from local Ctrl+F bar to full-book search
 }) {
   const { t, i18n } = useTranslation()
   const saveTimeoutRef = useRef(null)
@@ -2350,6 +2351,7 @@ export default function Editor({
             editor={editor}
             initialMode={showSearch}
             onClose={() => setShowSearch(false)}
+            onOpenBookSearch={onOpenBookSearch}
           />
         )}
 

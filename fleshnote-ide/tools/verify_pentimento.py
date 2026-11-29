@@ -167,6 +167,30 @@ def restore_issues(db, session):
     return issues
 
 
+def find_replace_issues(db, session):
+    """A find_replace op must hold valid metadata and match its chapter snapshot if kept."""
+    issues = []
+    for (text,) in db.execute(
+            "SELECT text_content FROM pentimento_ops WHERE session_id=? AND op_type='find_replace'",
+            (session["id"],)):
+        try:
+            data = json.loads(text or "")
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or data.get("find_replace") != 1:
+            issues.append("find_replace record is unreadable")
+            continue
+        try:
+            row = db.execute(
+                "SELECT prose_hash FROM chapter_snapshots WHERE session_id=? AND kind='find_replace'",
+                (session["id"],)).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row and row[0] != data.get("prose_hash"):
+            issues.append("find_replace names a version with different text")
+    return issues
+
+
 def verify_project(project_path, tsa_url, keys_file, verbose=False):
     db_path = os.path.join(project_path, "fleshnote.db")
     if not os.path.exists(db_path):
@@ -267,6 +291,8 @@ def verify_project(project_path, tsa_url, keys_file, verbose=False):
                         entry["issues"].append(
                             f"{name}: merge names a chain head not in this project")
             for issue in restore_issues(db, s):
+                entry["issues"].append(f"{name}: {issue}")
+            for issue in find_replace_issues(db, s):
                 entry["issues"].append(f"{name}: {issue}")
 
             # receipts matching this session's hash

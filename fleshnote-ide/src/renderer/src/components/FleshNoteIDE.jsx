@@ -317,6 +317,7 @@ const Icons = {
 export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProject, onConfigUpdate, incomingReviews }) {
   const { t } = useTranslation()
   const [mainView, setMainView] = useState('editor') // 'editor' | 'planner' | 'calendar'
+  const [bookSearchSeed, setBookSearchSeed] = useState({ query: '', showReplace: false, replacement: '', key: 0 })
   const [focusMode, setFocusMode] = useState(null)
   const [chapters, setChapters] = useState([])
   const [activeChapter, setActiveChapter] = useState(null)
@@ -1235,11 +1236,21 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
     return () => window.removeEventListener('keydown', handleAltJ)
   }, [focusMode, janitorCollapsed, ideHotkeys.janitor_open])
 
+  const handleOpenBookSearchFromEditor = useCallback(({ query = '', showReplace = false, replacement = '' } = {}) => {
+    setBookSearchSeed({ query, showReplace, replacement, key: Date.now() })
+    setMainView('booksearch')
+  }, [])
+
   useEffect(() => {
     const handleBookSearch = (e) => {
       if (matchesHotkey(e, ideHotkeys.book_search) && !focusMode) {
         e.preventDefault()
-        setMainView('booksearch')
+        setMainView(prev => {
+          if (prev !== 'booksearch') {
+            setBookSearchSeed({ query: '', showReplace: false, replacement: '', key: 0 })
+          }
+          return 'booksearch'
+        })
       }
     }
     window.addEventListener('keydown', handleBookSearch)
@@ -1629,6 +1640,10 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
         ) : mainView === 'booksearch' ? (
           <BookSearch
             projectPath={projectPath}
+            initialQuery={bookSearchSeed.query}
+            initialShowReplace={bookSearchSeed.showReplace}
+            initialReplacement={bookSearchSeed.replacement}
+            seedKey={bookSearchSeed.key}
             onClose={() => setMainView('editor')}
             onNavigate={handleBookSearchNavigate}
             onBookChanged={handleImportDataChanged}
@@ -2039,6 +2054,7 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
                   pulseRefreshKey={janitorRuns}
                   onEffectiveTimeChange={setCursorWorldTime}
                   onUserEdit={handleEditorUserEdit}
+                  onOpenBookSearch={handleOpenBookSearchFromEditor}
                 />
                 {!focusMode && (
                   <>

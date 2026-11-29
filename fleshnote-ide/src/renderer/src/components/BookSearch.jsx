@@ -1,14 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-export default function BookSearch({ projectPath, onClose, onNavigate, onBookChanged }) {
+export default function BookSearch({
+  projectPath,
+  initialQuery = '',
+  initialShowReplace = false,
+  initialReplacement = '',
+  seedKey = 0,
+  onClose,
+  onNavigate,
+  onBookChanged
+}) {
   const { t } = useTranslation()
-  const [query, setQuery] = useState('')
-  const [replacement, setReplacement] = useState('')
-  const [showReplace, setShowReplace] = useState(false)
+  const [query, setQuery] = useState(initialQuery)
+  const [replacement, setReplacement] = useState(initialReplacement)
+  const [showReplace, setShowReplace] = useState(Boolean(initialShowReplace))
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [preserveCase, setPreserveCase] = useState(false)
   const [results, setResults] = useState([])
   const [searched, setSearched] = useState(false)
   const [searchedQuery, setSearchedQuery] = useState('')
+  const [searchedCaseSensitive, setSearchedCaseSensitive] = useState(false)
+  const [selectedChapters, setSelectedChapters] = useState(() => new Set())
   const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(false)
   const [replacing, setReplacing] = useState(false)
@@ -17,6 +30,7 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
   const [undoToken, setUndoToken] = useState(null)
   const [undoValidated, setUndoValidated] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [replacedWith, setReplacedWith] = useState({})
   const searchInputRef = useRef(null)
   const requestSeqRef = useRef(0)
@@ -46,9 +60,11 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
   const groupedResults = useMemo(() => {
     const groups = []
     for (const result of results) {
-      let group = groups.find(g => String(g.chapterId) === String(result.chapter_id))
+      const chKey = String(result.chapter_id)
+      let group = groups.find(g => g.chapterKey === chKey)
       if (!group) {
         group = {
+          chapterKey: chKey,
           chapterId: result.chapter_id,
           chapterNumber: result.chapter_number,
           chapterTitle: result.chapter_title,
@@ -61,23 +77,41 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
     return groups
   }, [results])
 
-  const runSearch = async (termOverride) => {
-    const term = (termOverride ?? query).trim()
+  const selectedResults = useMemo(
+    () => results.filter(r => selectedChapters.has(String(r.chapter_id))),
+    [results, selectedChapters]
+  )
+
+  const selectedChapterCount = useMemo(
+    () => groupedResults.filter(g => selectedChapters.has(g.chapterKey)).length,
+    [groupedResults, selectedChapters]
+  )
+
+  const allChaptersSelected = groupedResults.length > 0 && selectedChapterCount === groupedResults.length
+
+  const runSearch = async (termOverride, caseOverride) => {
+    const term = termOverride ?? query
+    const isCase = caseOverride ?? caseSensitive
     if (!term) return
     const seq = ++requestSeqRef.current
     setLoading(true)
     setError('')
+    setNotice('')
     try {
       const response = await window.api.bookSearch({
         project_path: projectPath,
-        query: term
+        query: term,
+        case_sensitive: isCase
       })
       if (seq !== requestSeqRef.current) return
       if (response?.error) throw new Error(response.error)
-      setResults(response?.results || [])
+      const list = response?.results || []
+      setResults(list)
+      setSelectedChapters(new Set(list.map(r => String(r.chapter_id))))
       setTruncated(Boolean(response?.truncated))
       setReplacedWith({})
       setSearchedQuery(term)
+      setSearchedCaseSensitive(isCase)
       setSearched(true)
     } catch (err) {
       if (seq !== requestSeqRef.current) return
@@ -87,28 +121,71 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
     }
   }
 
+  // When opened via the Ctrl+F bar's book icon, seed terms and immediately run the search.
+  useEffect(() => {
+    if (!seedKey) return
+    setQuery(initialQuery)
+    setShowReplace(Boolean(initialShowReplace))
+    setReplacement(initialReplacement)
+    if (initialQuery) {
+      runSearch(initialQuery, caseSensitive)
+    }
+    searchInputRef.current?.focus()
+  }, [seedKey])
+
   const refresh = () => {
     setReplacedWith({})
-    runSearch(searchedQuery)
+    setNotice('')
+    runSearch(searchedQuery, searchedCaseSensitive)
   }
 
+  const toggleChapter = (chapterKey) => {
+    setSelectedChapters(prev => {
+      const next = new Set(prev)
+      if (next.has(chapterKey)) next.delete(chapterKey)
+      else next.add(chapterKey)
+      return next
+    })
+  }
+
+  const toggleSelectAll = () => {
+    if (allChaptersSelected) {
+      setSelectedChapters(new Set())
+    } else {
+      setSelectedChapters(new Set(groupedResults.map(g => g.chapterKey)))
+    }
+  }
+
+  const alreadyReplaced = Object.keys(replacedWith).length > 0
+  const queryDirty = searched && (query !== searchedQuery || caseSensitive !== searchedCaseSensitive)
+
   const replaceAll = async () => {
-    if (!searched || results.length === 0 || replacing) return
+    if (!searched || selectedResults.length === 0 || replacing || alreadyReplaced || queryDirty) return
     setReplacing(true)
     setError('')
+    setNotice('')
     try {
       const response = await window.api.bookReplace({
         project_path: projectPath,
         query: searchedQuery,
         replacement,
-        match_ids: results.map(r => r.id)
+        case_sensitive: searchedCaseSensitive,
+        preserve_case: preserveCase,
+        chapter_ids: [...selectedChapters],
+        match_ids: selectedResults.map(r => r.id)
       })
       if (response?.error) throw new Error(response.error)
-      setReplacedWith(Object.fromEntries(results.map(r => [r.id, replacement])))
-      setUndoToken(response?.undo_token || null)
-      setUndoValidated(Boolean(response?.undo_token))
-      if (response?.undo_token) localStorage.setItem(undoKey, response.undo_token)
-      else localStorage.removeItem(undoKey)
+      const applied = response?.applied_replacements || {}
+      setReplacedWith(
+        Object.fromEntries(
+          selectedResults.map(r => [r.id, Object.prototype.hasOwnProperty.call(applied, r.id) ? applied[r.id] : replacement])
+        )
+      )
+      if (response?.undo_token) {
+        setUndoToken(response.undo_token)
+        setUndoValidated(true)
+        localStorage.setItem(undoKey, response.undo_token)
+      }
       onBookChanged?.()
     } catch (err) {
       setError(String(err?.message || err))
@@ -121,6 +198,7 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
     if (!undoToken || undoing) return
     setUndoing(true)
     setError('')
+    setNotice('')
     try {
       const response = await window.api.bookUndo({
         project_path: projectPath,
@@ -131,6 +209,14 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
       setUndoToken(null)
       setUndoValidated(false)
       localStorage.removeItem(undoKey)
+      if (response?.skipped > 0) {
+        setNotice(
+          t('bookSearch.undoPartial', 'Undone in {{undone}} chapter(s); {{skipped}} skipped because they were edited since replace.', {
+            undone: response.undone,
+            skipped: response.skipped
+          })
+        )
+      }
       onBookChanged?.()
     } catch (err) {
       if (String(err?.message || err).includes('Undo is no longer available')) {
@@ -162,108 +248,161 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
     }
   }
 
-  const btnStyle = { background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '4px' }
-  const inputStyle = {
-    background: 'var(--bg-deep)',
-    border: '1px solid var(--border-default)',
-    color: 'var(--text-primary)',
-    padding: '5px 8px',
-    borderRadius: '2px',
-    outline: 'none',
-    width: '190px',
-    fontSize: '12px'
-  }
-
   return (
     <div className="book-search-page">
-      <div className="book-search-window">
-        <div className="book-search-window-row">
-          <button
-            onClick={() => setShowReplace(prev => !prev)}
-            title={t('editor.toggleReplace', 'Toggle Replace (Ctrl+H)')}
-            style={{ ...btnStyle, fontSize: '10px', width: '18px', flexShrink: 0 }}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              {showReplace
-                ? <polyline points="6 9 12 15 18 9" />
-                : <polyline points="9 18 15 12 9 6" />}
-            </svg>
-          </button>
-          <input
-            ref={searchInputRef}
-            autoFocus
-            type="text"
-            placeholder={t('bookSearch.findPlaceholder', 'Find across book...')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleSearchKeyDown}
-            style={inputStyle}
-          />
-          <button
-            className="book-search-action"
-            onClick={() => runSearch()}
-            disabled={loading || !query.trim()}
-            title={t('bookSearch.find', 'Find all (Enter)')}
-          >
-            {t('bookSearch.find', 'Find all')}
-          </button>
-          <div className="book-search-count">{searched ? `${results.length}` : '—'}</div>
-          {undoToken && undoValidated && (
-            <button
-              className="book-search-action"
-              onClick={undoReplaceAll}
-              disabled={undoing}
-              title={t('bookSearch.undoReplaceAll', 'Undo the last Replace All across the book')}
-            >
-              {undoing
-                ? t('bookSearch.undoing', 'Undoing...')
-                : t('bookSearch.undoReplaceAll', 'Undo Last Replace All')}
-            </button>
-          )}
-          <button onClick={onClose} title={t('editor.closeSearch', 'Close (Esc)')} style={btnStyle}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-        {showReplace && (
-          <div className="book-search-window-row book-search-replace-row">
+      <div className="book-search-toolbar">
+        <div className="book-search-toolbar-main">
+          <div className="book-search-field-group">
             <input
+              ref={searchInputRef}
+              autoFocus
               type="text"
-              placeholder={t('editor.replacePlaceholder', 'Replace...')}
-              value={replacement}
-              onChange={(e) => setReplacement(e.target.value)}
-              onKeyDown={handleReplaceKeyDown}
-              style={inputStyle}
+              className="book-search-input"
+              placeholder={t('bookSearch.findPlaceholder', 'Find across book...')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
             />
             <button
-              className="book-search-action"
-              onClick={replaceAll}
-              disabled={!searched || results.length === 0 || replacing}
-              title={t('bookSearch.replaceAll', 'Replace all matches across the book')}
+              className="book-search-action book-search-action--primary"
+              onClick={() => runSearch()}
+              disabled={loading || !query}
+              title={t('bookSearch.find', 'Find all (Enter)')}
             >
-              {replacing
-                ? t('bookSearch.replacing', 'Replacing...')
-                : t('editor.replaceAll', 'Replace all')}
+              {t('bookSearch.find', 'Find all')}
             </button>
-            {Object.keys(replacedWith).length > 0 && (
-              <span className="book-search-replaced-note">
-                {t('bookSearch.replacedNote', 'Replaced in this view — refresh to re-search')}
-              </span>
-            )}
           </div>
-        )}
+
+          <label className="book-search-check">
+            <input
+              type="checkbox"
+              checked={showReplace}
+              onChange={(e) => setShowReplace(e.target.checked)}
+            />
+            <span className="book-search-check-box" aria-hidden="true" />
+            <span>{t('bookSearch.replaceToggle', 'Replace')}</span>
+          </label>
+
+          {showReplace && (
+            <div className="book-search-field-group book-search-replace-group">
+              <input
+                type="text"
+                className="book-search-input"
+                placeholder={t('editor.replacePlaceholder', 'Replace...')}
+                value={replacement}
+                onChange={(e) => setReplacement(e.target.value)}
+                onKeyDown={handleReplaceKeyDown}
+              />
+              <button
+                className="book-search-action book-search-action--primary"
+                onClick={replaceAll}
+                disabled={!searched || selectedResults.length === 0 || replacing || alreadyReplaced || queryDirty}
+                title={
+                  queryDirty
+                    ? t('bookSearch.reSearchFirst', 'Run Find all first to update matches')
+                    : t('bookSearch.replaceAll', 'Replace selected matches across book')
+                }
+              >
+                {replacing
+                  ? t('bookSearch.replacing', 'Replacing...')
+                  : t('bookSearch.replaceBtn', 'Replace')}
+              </button>
+            </div>
+          )}
+
+          <div className="book-search-toolbar-spacer" />
+
+          <div className="book-search-toolbar-right">
+            <div className="book-search-count">{searched ? `${results.length}` : '—'}</div>
+            {undoToken && undoValidated && (
+              <button
+                className="book-search-action"
+                onClick={undoReplaceAll}
+                disabled={undoing}
+                title={t('bookSearch.undoReplaceAll', 'Undo the last Replace All across the book')}
+              >
+                {undoing
+                  ? t('bookSearch.undoing', 'Undoing...')
+                  : t('bookSearch.undoReplaceAll', 'Undo Last Replace All')}
+              </button>
+            )}
+            <button className="book-search-action" onClick={refresh} disabled={!searched || loading}>
+              {loading ? t('bookSearch.searching', 'Searching...') : t('bookSearch.refresh', 'Refresh')}
+            </button>
+            <button
+              className="book-search-close-btn"
+              onClick={onClose}
+              title={t('editor.closeSearch', 'Close (Esc)')}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div className="book-search-toolbar-flags">
+          <label className="book-search-check">
+            <input
+              type="checkbox"
+              checked={caseSensitive}
+              onChange={(e) => {
+                const next = e.target.checked
+                setCaseSensitive(next)
+                if (searched && query) runSearch(query, next)
+              }}
+            />
+            <span className="book-search-check-box" aria-hidden="true" />
+            <span>{t('bookSearch.caseSensitive', 'Case sensitive')}</span>
+          </label>
+
+          {showReplace && (
+            <div className="book-search-case-mode" role="group" aria-label={t('bookSearch.capitalizationMode', 'Replacement capitalization')}>
+              <span className="book-search-flag-label">{t('bookSearch.capitalizationLabel', 'Capitalization:')}</span>
+              <button
+                type="button"
+                className={`book-search-seg-btn${!preserveCase ? ' active' : ''}`}
+                onClick={() => setPreserveCase(false)}
+                title={t('bookSearch.capOriginalHint', 'Insert replacement exactly as typed')}
+              >
+                {t('bookSearch.capOriginal', 'Original')}
+              </button>
+              <button
+                type="button"
+                className={`book-search-seg-btn${preserveCase ? ' active' : ''}`}
+                onClick={() => setPreserveCase(true)}
+                title={t('bookSearch.capKeepHint', 'Match capitalization of each occurrence (e.g. Cat → Fox, CAT → FOX)')}
+              >
+                {t('bookSearch.capKeep', 'Keep capitalization')}
+              </button>
+            </div>
+          )}
+
+          {alreadyReplaced && (
+            <span className="book-search-replaced-note">
+              {t('bookSearch.replacedNote', 'Replaced in this view — refresh to re-search')}
+            </span>
+          )}
+        </div>
       </div>
 
       <div className="book-search-results">
         <div className="book-search-results-header">
           <div className="book-search-results-title">
-            {t('bookSearch.resultsTitle', 'Search results')}
+            <span>{t('bookSearch.resultsTitle', 'Search results')}</span>
             {searched && (
               <span className="book-search-count-label">
                 {t('bookSearch.resultCount', '{{count}} matches in {{chapters}} chapters', {
                   count: results.length,
                   chapters: groupedResults.length
+                })}
+              </span>
+            )}
+            {searched && groupedResults.length > 0 && !allChaptersSelected && (
+              <span className="book-search-selected-label">
+                {t('bookSearch.selectedCount', '({{selected}} selected in {{chapters}} chapters)', {
+                  selected: selectedResults.length,
+                  chapters: selectedChapterCount
                 })}
               </span>
             )}
@@ -273,17 +412,24 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
               </span>
             )}
           </div>
+
           <div className="book-search-results-actions">
-            <button className="book-search-action" onClick={refresh} disabled={!searched || loading}>
-              {loading ? t('bookSearch.searching', 'Searching...') : t('bookSearch.refresh', 'Refresh')}
-            </button>
-            <button className="book-search-action" onClick={onClose}>
-              {t('common.close', 'Close')}
-            </button>
+            {searched && groupedResults.length > 0 && (
+              <label className="book-search-check">
+                <input
+                  type="checkbox"
+                  checked={allChaptersSelected}
+                  onChange={toggleSelectAll}
+                />
+                <span className="book-search-check-box" aria-hidden="true" />
+                <span>{t('bookSearch.selectAllChapters', 'Select all')}</span>
+              </label>
+            )}
           </div>
         </div>
 
         {error && <div className="book-search-error">{error}</div>}
+        {notice && <div className="book-search-notice">{notice}</div>}
 
         {!searched ? (
           <div className="book-search-empty">
@@ -295,46 +441,63 @@ export default function BookSearch({ projectPath, onClose, onNavigate, onBookCha
           <div className="book-search-empty">{t('bookSearch.noResults', 'No matches found.')}</div>
         ) : (
           <div className="book-search-results-list">
-            {groupedResults.map(group => (
-              <section key={group.chapterId} className="book-search-group">
-                <div className="book-search-group-header">
-                  <span className="book-search-chapter">
-                    {t('bookSearch.chapter', 'Chapter {{number}}', { number: group.chapterNumber })}
-                  </span>
-                  <span className="book-search-chapter-title">{group.chapterTitle}</span>
-                  <span className="book-search-count-label">{group.results.length}</span>
-                </div>
-                {group.results.map(result => {
-                  const wasReplaced = Object.prototype.hasOwnProperty.call(replacedWith, result.id)
-                  return (
-                    <button
-                      key={result.id}
-                      className="book-search-result"
-                      title={t('bookSearch.openResult', 'Open in editor')}
-                      onClick={() => onNavigate?.({
-                        chapterId: result.chapter_id,
-                        wordOffset: result.word_offset,
-                        charOffset: result.char_offset,
-                        match: result.match
-                      })}
+            {groupedResults.map(group => {
+              const isChecked = selectedChapters.has(group.chapterKey)
+              return (
+                <section
+                  key={group.chapterId}
+                  className={`book-search-group${isChecked ? '' : ' book-search-group--skipped'}`}
+                >
+                  <div className="book-search-group-header">
+                    <span className="book-search-chapter">
+                      {t('bookSearch.chapter', 'Chapter {{number}}', { number: group.chapterNumber })}
+                    </span>
+                    <span className="book-search-chapter-title">{group.chapterTitle}</span>
+                    <span className="book-search-count-label">{group.results.length}</span>
+                    <label
+                      className="book-search-check book-search-chapter-check"
+                      title={t('bookSearch.includeChapter', 'Include chapter in Replace')}
                     >
-                      <span className="book-search-context">
-                        {result.before && <>…{result.before} </>}
-                        {wasReplaced ? (
-                          <>
-                            <s className="book-search-old">{result.match}</s>
-                            <span className="book-search-new">{replacedWith[result.id] || '∅'}</span>
-                          </>
-                        ) : (
-                          <mark className="book-search-highlight">{result.match}</mark>
-                        )}
-                        {result.after && <> {result.after}…</>}
-                      </span>
-                    </button>
-                  )
-                })}
-              </section>
-            ))}
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleChapter(group.chapterKey)}
+                      />
+                      <span className="book-search-check-box" aria-hidden="true" />
+                    </label>
+                  </div>
+                  {group.results.map(result => {
+                    const wasReplaced = Object.prototype.hasOwnProperty.call(replacedWith, result.id)
+                    return (
+                      <button
+                        key={result.id}
+                        className="book-search-result"
+                        title={t('bookSearch.openResult', 'Open in editor')}
+                        onClick={() => onNavigate?.({
+                          chapterId: result.chapter_id,
+                          wordOffset: result.word_offset,
+                          charOffset: result.char_offset,
+                          match: wasReplaced ? replacedWith[result.id] : result.match
+                        })}
+                      >
+                        <span className="book-search-context">
+                          {result.before && <>…{result.before}</>}
+                          {wasReplaced ? (
+                            <>
+                              <s className="book-search-old">{result.match}</s>
+                              <span className="book-search-new">{replacedWith[result.id] || '∅'}</span>
+                            </>
+                          ) : (
+                            <mark className="book-search-highlight">{result.match}</mark>
+                          )}
+                          {result.after && <>{result.after}…</>}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </section>
+              )
+            })}
           </div>
         )}
       </div>
