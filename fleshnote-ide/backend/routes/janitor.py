@@ -606,6 +606,72 @@ def _analyze_typo(plain_text: str, language: str, words_plain: str, entities: li
     return suggestions
 
 
+_IRREGULAR_PAST = {
+    "be": "was", "become": "became", "begin": "began", "break": "broke",
+    "bring": "brought", "buy": "bought", "choose": "chose", "come": "came",
+    "do": "did", "drink": "drank", "drive": "drove", "eat": "ate",
+    "fall": "fell", "feel": "felt", "find": "found", "forget": "forgot",
+    "get": "got", "give": "gave", "go": "went", "grow": "grew",
+    "have": "had", "hold": "held", "keep": "kept", "know": "knew",
+    "leave": "left", "lose": "lost", "make": "made", "meet": "met",
+    "pay": "paid", "put": "put", "read": "read", "ride": "rode",
+    "rise": "rose", "run": "ran", "say": "said", "see": "saw",
+    "sell": "sold", "send": "sent", "sit": "sat", "speak": "spoke",
+    "stand": "stood", "take": "took", "teach": "taught", "tell": "told",
+    "think": "thought", "throw": "threw", "wear": "wore", "win": "won",
+    "write": "wrote",
+}
+
+_PAST_FORMS = set(_IRREGULAR_PAST.values()) - {"put", "read"}
+
+
+def _is_past_form(word: str) -> bool:
+    w = word.lower()
+    return w in _PAST_FORMS or (w.endswith("ed") and len(w) > 3)
+
+
+def _regular_past(word: str) -> str | None:
+    w = word.lower()
+    if w.endswith("e"):
+        return w + "d"
+    if len(w) > 2 and w.endswith("y") and w[-2] not in "aeiou":
+        return w[:-1] + "ied"
+    if len(w) > 2 and w[-1] not in "aeiouwx" and w[-2] in "aeiou" and w[-3] not in "aeiou":
+        return None
+    return w + "ed"
+
+
+def _past_tense(candidate: str) -> str | None:
+    parts = candidate.split()
+    if not parts:
+        return None
+    head = parts[0].lower()
+    past = _IRREGULAR_PAST.get(head) or _regular_past(head)
+    if not past:
+        return None
+    return " ".join([past] + parts[1:])
+
+
+def _grammatical_synonym(matched_text: str, candidate: str, pos: str) -> str | None:
+    if not isinstance(candidate, str) or not candidate.strip():
+        return None
+    candidate = candidate.strip()
+    if candidate.lower() == matched_text.lower():
+        return None
+    if _is_past_form(matched_text):
+        if pos != "v":
+            return None
+        replacement = _past_tense(candidate)
+        if not replacement or replacement.lower() == matched_text.lower():
+            return None
+        return replacement
+    if _is_past_form(candidate) or candidate.lower().endswith("ing") or (
+        candidate.lower().endswith(("s", "es")) and not candidate.lower().endswith("ss")
+    ):
+        return None
+    return candidate
+
+
 def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int = 2) -> list[dict]:
     suggestions = []
     try:
@@ -633,14 +699,27 @@ def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int 
             groups = get_synonyms(weak_word, nltk_lang)
             if not groups:
                 continue
-            # Get first synonym from first group
-            first_group = groups[0]
-            synonyms = first_group.get("synonyms", []) if isinstance(first_group, dict) else []
-            # Filter out the word itself
-            synonyms = [s for s in synonyms if s.lower() != weak_word.lower()]
-            if not synonyms:
+            matched_text = plain_text[m.start():m.end()]
+            replacement = None
+            fallback = None
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                pos = group.get("pos")
+                for candidate in group.get("synonyms", []) or []:
+                    valid = _grammatical_synonym(matched_text, candidate, pos)
+                    if not valid:
+                        continue
+                    if " " not in valid:
+                        replacement = valid
+                        break
+                    if fallback is None:
+                        fallback = valid
+                if replacement:
+                    break
+            replacement = replacement or fallback
+            if not replacement:
                 continue
-            replacement = synonyms[0]
             context, hl_start, hl_end = _build_context(plain_text, m.start(), m.end())
             suggestions.append({
                 "id": _make_id("synonym", weak_word, m.start()),
@@ -648,7 +727,7 @@ def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int 
                 "entity_type": None,
                 "entity_id": None,
                 "entity_name": None,
-                "matched_text": plain_text[m.start():m.end()],
+                "matched_text": matched_text,
                 "context": context,
                 "context_highlight_start": hl_start,
                 "context_highlight_end": hl_end,
