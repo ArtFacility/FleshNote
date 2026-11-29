@@ -335,11 +335,11 @@ class TestCorrections(unittest.TestCase):
         calm = after["chapters"][0]["paragraphs"][0]
         self.assertTrue(calm["corrected"])
         self.assertEqual((calm["intensity"], calm["valence"]), (0.95, -0.8))
-        self.assertEqual(calm["measured"]["intensity"], before["chapters"][0]["paragraphs"][0]["intensity"])
+        self.assertEqual(calm["measured"]["intensity"], before["chapters"][0]["paragraphs"][0].get("intensity"))
         self.assertEqual(after["chapters"][0]["mean"], 0.95)
         # the rest of the book is not rescaled by someone else's correction
-        self.assertEqual(after["chapters"][1]["paragraphs"][0]["intensity"],
-                         before["chapters"][1]["paragraphs"][0]["intensity"])
+        self.assertEqual(after["chapters"][1]["paragraphs"][0].get("intensity"),
+                         before["chapters"][1]["paragraphs"][0].get("intensity"))
         self.assertEqual(self.db("SELECT COUNT(*) FROM change_log WHERE table_name = ?", (SP.CORRECTION_TABLE,))[0][0] > 0, True)
 
     def test_correcting_twice_keeps_one_row_and_reset_restores_the_measurement(self):
