@@ -2541,9 +2541,15 @@ export default function Editor({
           closeContextMenu()
         }}
         onMarkNotTypo={(word) => {
-          if (!projectPath) return
+          if (!projectPath || !editor) return
           window.api.spellCheckIgnore({ project_path: projectPath, word })
             .catch(err => console.error('Failed to add to ignore list:', err))
+            .finally(() => {
+              const dom = editor.view.dom
+              const previous = dom.getAttribute('spellcheck')
+              dom.setAttribute('spellcheck', 'false')
+              requestAnimationFrame(() => dom.setAttribute('spellcheck', previous ?? 'true'))
+            })
           closeContextMenu()
         }}
       />
