@@ -171,6 +171,12 @@ export const webHandlers = {
   },
 
   // ── Projects ────────────────────────────────────
+  // The desktop handlers also seed Electron's session spellcheck dictionary from the ignore
+  // list; a browser tab has no session to seed, so only the backend call is needed here.
+  'api:loadProject': (_e: unknown, projectPath: string) =>
+    backendPost('/api/project/load', { project_path: projectPath }),
+  'api:spellCheckIgnore': (_e: unknown, payload: any) =>
+    backendPost('/api/project/spellcheck/ignore', payload),
   'api:getTutorialPath': async () => {
     const res = await backendPost('api/web/tutorial', {})
     if (res.migrate) await backendPost('/api/project/migrate', { project_path: res.path })
