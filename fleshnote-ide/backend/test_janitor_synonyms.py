@@ -33,7 +33,12 @@ class TestGrammaticalSynonyms(unittest.TestCase):
     def test_past_tense_word_gets_inflected_synonym(self):
         self.assertEqual(J._grammatical_synonym("walked", "stroll", "v"), "strolled")
         self.assertEqual(J._grammatical_synonym("looked", "glance", "v"), "glanced")
-        self.assertEqual(J._grammatical_synonym("walked", "walk away", "v"), "walked away")
+
+    def test_phrasal_and_idiomatic_candidates_are_not_suggested(self):
+        self.assertEqual(J._grammatical_synonym("walked", "walk away", "v"), None)
+        self.assertEqual(J._grammatical_synonym("walked", "take the air", "v"), None)
+        groups = [verb_group("walk"), verb_group("walk", "take the air")]
+        self.assertEqual(analyze("She walked through the hallway.", groups), [])
 
     def test_irregular_candidates_are_inflected_correctly_or_skipped(self):
         self.assertEqual(J._grammatical_synonym("said", "speak", "v"), "spoke")
@@ -47,12 +52,6 @@ class TestGrammaticalSynonyms(unittest.TestCase):
         self.assertEqual(len(suggestions), 1)
         self.assertEqual(suggestions[0]["matched_text"], "walked")
         self.assertEqual(suggestions[0]["replacement"], "strolled")
-
-    def test_single_word_synonym_is_preferred_over_a_phrasal_one(self):
-        groups = [verb_group("walk away"), verb_group("stroll")]
-        suggestions = analyze("He walked down the road.", groups)
-        self.assertEqual(suggestions[0]["replacement"], "strolled")
-        self.assertEqual(analyze("He walked off.", [verb_group("walk away")])[0]["replacement"], "walked away")
 
     def test_uninflected_weak_words_keep_uninflected_synonyms(self):
         self.assertEqual(J._grammatical_synonym("very", "extremely", "r"), "extremely")

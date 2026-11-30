@@ -656,7 +656,7 @@ def _grammatical_synonym(matched_text: str, candidate: str, pos: str) -> str | N
     if not isinstance(candidate, str) or not candidate.strip():
         return None
     candidate = candidate.strip()
-    if candidate.lower() == matched_text.lower():
+    if " " in candidate or candidate.lower() == matched_text.lower():
         return None
     if _is_past_form(matched_text):
         if pos != "v":
@@ -701,23 +701,16 @@ def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int 
                 continue
             matched_text = plain_text[m.start():m.end()]
             replacement = None
-            fallback = None
             for group in groups:
                 if not isinstance(group, dict):
                     continue
                 pos = group.get("pos")
                 for candidate in group.get("synonyms", []) or []:
-                    valid = _grammatical_synonym(matched_text, candidate, pos)
-                    if not valid:
-                        continue
-                    if " " not in valid:
-                        replacement = valid
+                    replacement = _grammatical_synonym(matched_text, candidate, pos)
+                    if replacement:
                         break
-                    if fallback is None:
-                        fallback = valid
                 if replacement:
                     break
-            replacement = replacement or fallback
             if not replacement:
                 continue
             context, hl_start, hl_end = _build_context(plain_text, m.start(), m.end())
