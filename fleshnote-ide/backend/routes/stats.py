@@ -15,6 +15,17 @@ from project_io import safe_md_path
 
 router = APIRouter()
 
+_WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
+_TOP_WORDS_VERSION = "2"
+
+
+def _normalized_word(word: str) -> str:
+    for suffix in ("'s", "’s"):
+        if word.endswith(suffix):
+            return word[:-2]
+    return word
+
+
 class ProjectPath(BaseModel):
     project_path: str
 
@@ -178,9 +189,8 @@ def _calculate_top_words(project_path: str):
                     content = re.sub(r'\{\{[^}]+\}\}', ' ', content)
                     # Remove HTML
                     content = re.sub(r'<[^>]+>', ' ', content)
-                    # Extract words (2 chars or more, ignoring digits/underscores)
-                    words = re.findall(r'\b[^\W\d_]{2,}\b', content.lower())
-                    filtered = [w for w in words if w not in stopwords]
+                    words = (_normalized_word(w) for w in _WORD_RE.findall(content.lower()))
+                    filtered = [w for w in words if len(w) >= 2 and w not in stopwords]
                     word_counter.update(filtered)
         
         top_50 = word_counter.most_common(50)
@@ -192,6 +202,11 @@ def _calculate_top_words(project_path: str):
             cursor.execute("UPDATE stats SET stat_value = ? WHERE stat_key = 'top_10_words'", (top_50_json,))
         else:
             cursor.execute("INSERT INTO stats (stat_key, stat_value) VALUES ('top_10_words', ?)", (top_50_json,))
+        cursor.execute(
+            """INSERT INTO stats (stat_key, stat_value) VALUES ('top_10_words_version', ?)
+               ON CONFLICT(stat_key) DO UPDATE SET stat_value = excluded.stat_value""",
+            (_TOP_WORDS_VERSION,)
+        )
             
         conn.commit()
     except Exception as e:
@@ -200,8 +215,23 @@ def _calculate_top_words(project_path: str):
         if 'conn' in locals():
             conn.close()
 
+
+def _ensure_top_words_current(project_path: str):
+    try:
+        conn = _get_db(project_path)
+        row = conn.execute(
+            "SELECT stat_value FROM stats WHERE stat_key = 'top_10_words_version'"
+        ).fetchone()
+        conn.close()
+        if not row or row["stat_value"] != _TOP_WORDS_VERSION:
+            _calculate_top_words(project_path)
+    except Exception as e:
+        print(f"Error refreshing top words: {e}")
+
+
 @router.post("/api/project/stats")
 def get_stats(req: ProjectPath):
+    _ensure_top_words_current(req.project_path)
     conn = _get_db(req.project_path)
     cursor = conn.cursor()
 
