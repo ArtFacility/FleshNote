@@ -118,4 +118,4 @@ jobs:
         run: npm ci
 
       - name: Run frontend tests
-        run: node --test src/main/guards.test.mjs scripts/nightlyVersion.test.mjs
+        run: find src scripts -name '*.test.mjs' -print0 | sort -z | xargs -0 node --test
