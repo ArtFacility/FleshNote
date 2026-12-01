@@ -70,7 +70,8 @@ function tokenizeHtml(raw) {
       const m = MARKER_RE.exec(raw.slice(i, i + 600))
       if (m && (ENTITY_SHORT.has(m[1]) || LINK_SHORT.has(m[1]))) {
         flushText(i)
-        pushLeaf({ rawStart: i + m[0].indexOf('|') + 1, rawLen: m[3].length, chipType: m[1], refId: m[2] })
+        const refId = ENTITY_SHORT.has(m[1]) ? m[2].split(':')[0] : m[2]
+        pushLeaf({ rawStart: i + m[0].indexOf('|') + 1, rawLen: m[3].length, chipType: m[1], refId })
         i += m[0].length
         runStart = i
         continue
@@ -129,11 +130,13 @@ function tokenizePlain(raw) {
       const tok = m[0]
       if (tok.startsWith('{{')) {
         const pipe = tok.indexOf('|')
+        const chipType = tok.slice(2, tok.indexOf(':'))
+        const rawRef = tok.slice(tok.indexOf(':') + 1, pipe)
         runs.push({
           rawStart: start + m.index + pipe + 1,
           rawLen: tok.length - pipe - 2,
-          chipType: tok.slice(2, tok.indexOf(':')),
-          refId: tok.slice(tok.indexOf(':') + 1, pipe),
+          chipType,
+          refId: ENTITY_SHORT.has(chipType) ? rawRef.split(':')[0] : rawRef,
         })
       } else if (tok.startsWith('**')) {
         runs.push({ rawStart: start + m.index + 2, rawLen: tok.length - 4, strong: true })

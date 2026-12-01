@@ -501,8 +501,8 @@ def scan_entity_references(req: ScanReferencesRequest):
     conn.close()
 
     short_type = _ENTITY_TYPE_TO_SHORT.get(req.entity_type, req.entity_type)
-    # The markdown format is {{char:5|Text}}
-    pattern = re.compile(r'\{\{' + re.escape(short_type) + r':' + str(req.entity_id) + r'\|([^}]*)\}\}')
+    # The markdown format is {{char:5|Text}} (with optional trailing :extra header segments)
+    pattern = re.compile(r'\{\{' + re.escape(short_type) + r':' + re.escape(str(req.entity_id)) + r'(?::[^|}]*)?\|([^}]*)\}\}')
     
     unique_matches = {}
 
@@ -579,7 +579,8 @@ def replace_entity_references(req: ReplaceReferencesRequest):
 
         def repl(match):
             nonlocal ch_count
-            linked_text = match.group(1)
+            extra_suffix = match.group(1) or ""
+            linked_text = match.group(2)
             if linked_text in req.replacements:
                 rep_data = req.replacements[linked_text]
                 if rep_data.get("add_alias"):
@@ -588,10 +589,10 @@ def replace_entity_references(req: ReplaceReferencesRequest):
                 new_text = rep_data.get("new_text", linked_text)
                 safe_text = _html.escape(new_text, quote=False).replace("}", "&#125;")
                 pairs.append((linked_text, new_text))
-                return f'{{{{{short_type}:{req.entity_id}|{safe_text}}}}}'
+                return f'{{{{{short_type}:{req.entity_id}{extra_suffix}|{safe_text}}}}}'
             return match.group(0)
 
-        pattern = re.compile(r'\{\{' + re.escape(short_type) + r':' + str(req.entity_id) + r'\|([^}]*)\}\}')
+        pattern = re.compile(r'\{\{' + re.escape(short_type) + r':' + re.escape(str(req.entity_id)) + r'(:[^|}]*)?\|([^}]*)\}\}')
         new_content = pattern.sub(repl, content)
 
         if ch_count > 0 and new_content != content:

@@ -4,7 +4,7 @@ import sqlite3
 
 # Patterns matching chapters.py markers: {{char:2|Sophia}}
 # IDs are UUIDs since the UUID migration (legacy numeric IDs still match).
-_FLESHNOTE_MARKER_PATTERN = re.compile(r'\{\{(char|loc|item|lore|group|quicknote|secret|annotation):([^:|}]+)\|([^}]+)\}\}')
+_FLESHNOTE_MARKER_PATTERN = re.compile(r'\{\{(char|loc|item|lore|group|quicknote|secret|annotation):([^:|}]+)(?::[^|}]*)?\|([^}]+)\}\}')
 _TWIST_MARKER_PATTERN = re.compile(r'\{\{(twist|foreshadow):([^:|}]+)\|([^}]+)\}\}')
 _KNOWLEDGE_REL_PATTERN = re.compile(r'\{\{(knowledge|relationship|milestone):([^:|}]+):([^:|}]+)\|([^}]+)\}\}')
 _TIME_MARKER_PATTERN = re.compile(r'\{\{time:[^:|}]+:[^:|}]+\|([^}]*)\}\}')

@@ -14,7 +14,7 @@ router = APIRouter()
 
 FORMAT = "fleshnote-review/1"
 ENTITY_MARKER_RE = re.compile(
-    r"\{\{(?:char|loc|item|lore|group|quicknote|annotation):([^|]+)\|([^}]+)\}\}"
+    r"\{\{(?:char|loc|item|lore|group|quicknote|annotation):([^:|}]+)(?::[^|}]*)?\|([^}]+)\}\}"
 )
 
 SECRET_FIELDS = {

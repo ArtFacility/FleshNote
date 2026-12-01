@@ -86,3 +86,10 @@ test('in-place edits of a pair still reproduce the new text', () => {
   }
   assert.equal(s, ch.after)
 })
+
+test('cleanProse strips 3-part entity markers to their visible text', () => {
+  assert.equal(
+    cleanProse('<p>{{char:c1:loc-42|Sophia}} arrived at {{loc:l1:sub|Oakhaven}}.</p>'),
+    'Sophia arrived at Oakhaven.'
+  )
+})

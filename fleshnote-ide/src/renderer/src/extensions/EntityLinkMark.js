@@ -4,7 +4,7 @@ import { Mark, mergeAttributes } from '@tiptap/core'
  * EntityLinkMark — Custom TipTap mark for inline entity references.
  *
  * Renders as: <span data-entity-type="character" data-entity-id="5" class="entity-link character">Sophia</span>
- * Stored in markdown as: {{char:5|Sophia}}
+ * Stored in markdown as: {{char:5|Sophia}} (with optional trailing header segments like {{char:5:extra|Sophia}})
  *
  * Conversion between formats happens in the Python backend (chapters.py)
  * at the load/save boundary.
@@ -40,6 +40,13 @@ export const EntityLinkMark = Mark.create({
         parseHTML: (element) => element.getAttribute('data-note-type'),
         renderHTML: (attributes) => attributes.noteType
           ? { 'data-note-type': attributes.noteType }
+          : {}
+      },
+      entityExtra: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-entity-extra'),
+        renderHTML: (attributes) => attributes.entityExtra
+          ? { 'data-entity-extra': attributes.entityExtra }
           : {}
       }
     }
