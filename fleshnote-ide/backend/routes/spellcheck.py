@@ -6,7 +6,7 @@ Supports en_US, ar, hu_HU, pl_PL and 50+ other locales.
 import json
 import sqlite3
 import os
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -21,7 +21,10 @@ LANG_MAP = {
 
 def _get_db(project_path: str):
     db_path = os.path.join(project_path, "fleshnote.db")
-    conn = sqlite3.connect(db_path)
+    if not os.path.exists(db_path):
+        raise HTTPException(status_code=404, detail="Database not found")
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -82,8 +85,9 @@ class AddIgnoreRequest(BaseModel):
 @router.post("/api/project/spellcheck")
 def spell_check(req: SpellCheckRequest):
     """Check if a word is misspelled and return suggestions."""
-    word = req.word.strip().lower()
-    if not word or len(word) < 2:
+    raw_word = req.word.strip()
+    word = raw_word.lower()
+    if not raw_word or len(raw_word) < 2:
         return {"status": "ok", "is_correct": True, "suggestions": []}
 
     conn = _get_db(req.project_path)
@@ -106,10 +110,11 @@ def spell_check(req: SpellCheckRequest):
     try:
         import phunspell
         spell = phunspell.Phunspell(sc_lang)
-        if spell.lookup(word):
+        # Preserve original casing so capitalized proper nouns match Hunspell entries.
+        if spell.lookup(raw_word):
             return {"status": "ok", "is_correct": True, "suggestions": []}
 
-        suggestions = [s for s in spell.suggest(word) if s.lower() != word][:6]
+        suggestions = [s for s in spell.suggest(raw_word) if s != raw_word][:6]
         return {"status": "ok", "is_correct": False, "suggestions": suggestions}
     except Exception as e:
         return {"status": "ok", "is_correct": True, "suggestions": [], "error": str(e)}

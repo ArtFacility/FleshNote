@@ -18,12 +18,33 @@ router = APIRouter()
 _WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
 _TOP_WORDS_VERSION = "2"
 
+_EN_CONTRACTION_STEMS = frozenset({
+    "i", "you", "he", "she", "it", "we", "they", "who", "what",
+    "where", "when", "why", "how", "that", "there", "here", "this",
+})
+_EN_CONTRACTION_SUFFIXES = ("'ll", "'re", "'ve", "'m", "'d")
+_EN_NEG_CONTRACTIONS = frozenset({
+    "don't", "doesn't", "didn't", "can't", "couldn't", "won't",
+    "wouldn't", "shouldn't", "shan't", "isn't", "aren't", "wasn't",
+    "weren't", "haven't", "hasn't", "hadn't", "mustn't", "mightn't",
+    "needn't", "ain't", "let's", "y'all",
+})
+
 
 def _normalized_word(word: str) -> str:
-    for suffix in ("'s", "’s"):
-        if word.endswith(suffix):
-            return word[:-2]
+    word = word.replace("’", "'")
+    if word.endswith("'s"):
+        return word[:-2]
     return word
+
+
+def _is_en_contraction_stopword(word: str) -> bool:
+    if word in _EN_NEG_CONTRACTIONS:
+        return True
+    for suffix in _EN_CONTRACTION_SUFFIXES:
+        if word.endswith(suffix) and word[:-len(suffix)] in _EN_CONTRACTION_STEMS:
+            return True
+    return False
 
 
 class ProjectPath(BaseModel):
@@ -149,8 +170,12 @@ def _calculate_top_words(project_path: str):
         
         entity_words = set()
         for name in entity_names:
-            for word in re.findall(r'\b[^\W\d_]+\b', name):
-                entity_words.add(word)
+            for raw in _WORD_RE.findall(name):
+                norm = _normalized_word(raw)
+                entity_words.add(norm)
+                for part in norm.split("'"):
+                    if part:
+                        entity_words.add(part)
 
         # 3. Load NLP stopwords if available, else fallback
         stopwords: set[str] = set()
@@ -190,7 +215,12 @@ def _calculate_top_words(project_path: str):
                     # Remove HTML
                     content = re.sub(r'<[^>]+>', ' ', content)
                     words = (_normalized_word(w) for w in _WORD_RE.findall(content.lower()))
-                    filtered = [w for w in words if len(w) >= 2 and w not in stopwords]
+                    filtered = [
+                        w for w in words
+                        if len(w) >= 2
+                        and w not in stopwords
+                        and not (lang == "en" and _is_en_contraction_stopword(w))
+                    ]
                     word_counter.update(filtered)
         
         top_50 = word_counter.most_common(50)

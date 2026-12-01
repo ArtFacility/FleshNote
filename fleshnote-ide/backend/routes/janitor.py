@@ -531,7 +531,27 @@ def _analyze_alias(
     return suggestions
 
 
-def _analyze_typo(plain_text: str, language: str, words_plain: str, entities: list[dict], cap: int = 3) -> list[dict]:
+def _get_spellcheck_ignore_list(conn) -> set[str]:
+    try:
+        row = conn.execute(
+            "SELECT config_value FROM project_config WHERE config_key = 'spellcheck_ignore_list'"
+        ).fetchone()
+        if not row or not row[0]:
+            return set()
+        items = json.loads(row[0])
+        return {str(w).strip().lower() for w in items if isinstance(w, str) and w.strip()}
+    except Exception:
+        return set()
+
+
+def _analyze_typo(
+    plain_text: str,
+    language: str,
+    words_plain: str,
+    entities: list[dict],
+    cap: int = 3,
+    ignore_words: set[str] | None = None,
+) -> list[dict]:
     suggestions = []
     sc_lang = LANG_MAP.get(language)
     if not sc_lang:
@@ -555,6 +575,8 @@ def _analyze_typo(plain_text: str, language: str, words_plain: str, entities: li
                 for part in alias.lower().split():
                     entity_words.add(part)
 
+    ignored = {w.lower() for w in (ignore_words or ())}
+
     # Use word-boundary-aware text for tokenization, but locate matches in plain_text for offsets
     words_found = re.findall(r'\b[a-zA-ZÀ-ÿ\u0100-\u017E]+\b', words_plain)
     seen: set = set()
@@ -570,8 +592,8 @@ def _analyze_typo(plain_text: str, language: str, words_plain: str, entities: li
     for word in unique_words:
         if len(suggestions) >= cap:
             break
-        # Never flag entity names / aliases as typos
-        if word.lower() in entity_words:
+        # Never flag entity names / aliases or project-ignored words as typos
+        if word.lower() in entity_words or word.lower() in ignored:
             continue
         try:
             # Look the word up as it appears in the text: Hunspell stores proper
@@ -607,22 +629,60 @@ def _analyze_typo(plain_text: str, language: str, words_plain: str, entities: li
 
 
 _IRREGULAR_PAST = {
-    "be": "was", "become": "became", "begin": "began", "break": "broke",
-    "bring": "brought", "buy": "bought", "choose": "chose", "come": "came",
-    "do": "did", "drink": "drank", "drive": "drove", "eat": "ate",
-    "fall": "fell", "feel": "felt", "find": "found", "forget": "forgot",
-    "get": "got", "give": "gave", "go": "went", "grow": "grew",
-    "have": "had", "hold": "held", "keep": "kept", "know": "knew",
-    "leave": "left", "lose": "lost", "make": "made", "meet": "met",
-    "pay": "paid", "put": "put", "read": "read", "ride": "rode",
-    "rise": "rose", "run": "ran", "say": "said", "see": "saw",
-    "sell": "sold", "send": "sent", "sit": "sat", "speak": "spoke",
-    "stand": "stood", "take": "took", "teach": "taught", "tell": "told",
-    "think": "thought", "throw": "threw", "wear": "wore", "win": "won",
-    "write": "wrote",
+    "be": "was", "bear": "bore", "beat": "beat", "become": "became",
+    "begin": "began", "bend": "bent", "bet": "bet", "bind": "bound",
+    "bite": "bit", "bleed": "bled", "blow": "blew", "break": "broke",
+    "breed": "bred", "bring": "brought", "build": "built", "burst": "burst",
+    "buy": "bought", "cast": "cast", "catch": "caught", "choose": "chose",
+    "cling": "clung", "come": "came", "cost": "cost", "creep": "crept",
+    "cut": "cut", "deal": "dealt", "dig": "dug", "do": "did",
+    "draw": "drew", "drink": "drank", "drive": "drove", "eat": "ate",
+    "fall": "fell", "feed": "fed", "feel": "felt", "fight": "fought",
+    "find": "found", "flee": "fled", "fling": "flung", "fly": "flew",
+    "forbid": "forbade", "foresee": "foresaw", "forget": "forgot",
+    "forgive": "forgave", "freeze": "froze", "get": "got", "give": "gave",
+    "go": "went", "grow": "grew", "hang": "hung", "have": "had",
+    "hear": "heard", "hide": "hid", "hit": "hit", "hold": "held",
+    "hurt": "hurt", "keep": "kept", "kneel": "knelt", "know": "knew",
+    "lead": "led", "leap": "leapt", "leave": "left", "lend": "lent",
+    "let": "let", "light": "lit", "lose": "lost", "make": "made",
+    "mean": "meant", "meet": "met", "misunderstand": "misunderstood",
+    "overcome": "overcame", "overtake": "overtook", "pay": "paid",
+    "put": "put", "quit": "quit", "read": "read", "rid": "rid",
+    "ride": "rode", "ring": "rang", "rise": "rose", "run": "ran",
+    "say": "said", "see": "saw", "seek": "sought", "sell": "sold",
+    "send": "sent", "set": "set", "shake": "shook", "shed": "shed",
+    "shine": "shone", "shoot": "shot", "shrink": "shrank", "shut": "shut",
+    "sing": "sang", "sink": "sank", "sit": "sat", "sleep": "slept",
+    "slide": "slid", "speak": "spoke", "speed": "sped", "spend": "spent",
+    "spin": "spun", "split": "split", "spread": "spread", "spring": "sprang",
+    "stand": "stood", "steal": "stole", "stick": "stuck", "sting": "stung",
+    "stride": "strode", "strike": "struck", "swear": "swore", "sweep": "swept",
+    "swim": "swam", "swing": "swung", "take": "took", "teach": "taught",
+    "tear": "tore", "tell": "told", "think": "thought", "throw": "threw",
+    "thrust": "thrust", "understand": "understood", "undertake": "undertook",
+    "wake": "woke", "wear": "wore", "weep": "wept", "win": "won",
+    "withdraw": "withdrew", "withstand": "withstood", "write": "wrote",
 }
 
-_PAST_FORMS = set(_IRREGULAR_PAST.values()) - {"put", "read"}
+_INVARIANT_IRREGULARS = {
+    "beat", "bet", "burst", "cast", "cost", "cut", "hit", "hurt",
+    "let", "put", "quit", "read", "rid", "set", "shed", "shut",
+    "split", "spread", "thrust",
+}
+
+_PAST_FORMS = set(_IRREGULAR_PAST.values()) - _INVARIANT_IRREGULARS
+
+
+def _get_en_spell():
+    if "en_US" in _spell_cache:
+        return _spell_cache["en_US"]
+    try:
+        import phunspell
+        _spell_cache["en_US"] = phunspell.Phunspell("en_US")
+        return _spell_cache["en_US"]
+    except Exception:
+        return None
 
 
 def _is_past_form(word: str) -> bool:
@@ -630,46 +690,76 @@ def _is_past_form(word: str) -> bool:
     return w in _PAST_FORMS or (w.endswith("ed") and len(w) > 3)
 
 
-def _regular_past(word: str) -> str | None:
+def _regular_past(word: str, spell=None) -> str | None:
     w = word.lower()
     if w.endswith("e"):
-        return w + "d"
-    if len(w) > 2 and w.endswith("y") and w[-2] not in "aeiou":
-        return w[:-1] + "ied"
-    if len(w) > 2 and w[-1] not in "aeiouwx" and w[-2] in "aeiou" and w[-3] not in "aeiou":
+        candidates = [w + "d"]
+    elif len(w) > 2 and w.endswith("y") and w[-2] not in "aeiou":
+        candidates = [w[:-1] + "ied"]
+    elif len(w) > 2 and w[-1] not in "aeiouwxy" and w[-2] in "aeiou" and w[-3] not in "aeiou":
+        if spell is None:
+            return None
+        candidates = [w + w[-1] + "ed", w + "ed"]
+    else:
+        candidates = [w + "ed"]
+    if spell is not None:
+        for cand in candidates:
+            if spell.lookup(cand):
+                return cand
         return None
-    return w + "ed"
+    return candidates[0]
 
 
-def _past_tense(candidate: str) -> str | None:
+def _past_tense(candidate: str, spell=None) -> str | None:
     parts = candidate.split()
     if not parts:
         return None
     head = parts[0].lower()
-    past = _IRREGULAR_PAST.get(head) or _regular_past(head)
+    past = _IRREGULAR_PAST.get(head) or _regular_past(head, spell=spell)
     if not past:
         return None
     return " ".join([past] + parts[1:])
 
 
-def _grammatical_synonym(matched_text: str, candidate: str, pos: str) -> str | None:
+def _preserve_case(matched_text: str, replacement: str) -> str:
+    if not matched_text or not replacement:
+        return replacement
+    if matched_text.isupper():
+        return replacement.upper()
+    if matched_text[0].isupper():
+        return replacement[0].upper() + replacement[1:]
+    return replacement
+
+
+def _grammatical_synonym(
+    matched_text: str,
+    candidate: str,
+    pos: str | None,
+    language: str = "en",
+    spell=None,
+) -> str | None:
     if not isinstance(candidate, str) or not candidate.strip():
         return None
     candidate = candidate.strip()
     if " " in candidate or candidate.lower() == matched_text.lower():
         return None
+    if language != "en":
+        return _preserve_case(matched_text, candidate)
+    if spell is None:
+        spell = _get_en_spell()
     if _is_past_form(matched_text):
         if pos != "v":
             return None
-        replacement = _past_tense(candidate)
+        replacement = _past_tense(candidate, spell=spell)
         if not replacement or replacement.lower() == matched_text.lower():
             return None
-        return replacement
-    if _is_past_form(candidate) or candidate.lower().endswith("ing") or (
-        candidate.lower().endswith(("s", "es")) and not candidate.lower().endswith("ss")
-    ):
+        return _preserve_case(matched_text, replacement)
+    lower_c = candidate.lower()
+    if lower_c.endswith(("s", "es")) and not lower_c.endswith(("ss", "ous", "us", "is", "ys")):
         return None
-    return candidate
+    if pos == "v" and (_is_past_form(candidate) or lower_c.endswith("ing")):
+        return None
+    return _preserve_case(matched_text, candidate)
 
 
 def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int = 2) -> list[dict]:
@@ -683,6 +773,7 @@ def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int 
 
     # Map app language to NLTK lang code
     nltk_lang = "eng" if language == "en" else language
+    en_spell = _get_en_spell() if language == "en" else None
 
     # Use word-boundary-aware text to detect weak words, then locate in plain_text for TipTap offsets
     words_lower = words_plain.lower()
@@ -706,7 +797,9 @@ def _analyze_synonym(plain_text: str, language: str, words_plain: str, cap: int 
                     continue
                 pos = group.get("pos")
                 for candidate in group.get("synonyms", []) or []:
-                    replacement = _grammatical_synonym(matched_text, candidate, pos)
+                    replacement = _grammatical_synonym(
+                        matched_text, candidate, pos, language=language, spell=en_spell
+                    )
                     if replacement:
                         break
                 if replacement:
@@ -1647,6 +1740,7 @@ def janitor_analyze(req: JanitorRequest):
         # Word-boundary-safe version for typo/synonym tokenization (adds spaces at block breaks)
         words_plain = _strip_todo_blocks(_html_to_words_plain(req.html))
         entities = _get_all_entities(conn)
+        ignore_words = _get_spellcheck_ignore_list(conn)
         linked_ranges = _get_linked_ranges(req.html)
         link_stats: dict = {}
         # Chapter-wide checks count words, so keep paragraph edges apart
@@ -1659,7 +1753,7 @@ def janitor_analyze(req: JanitorRequest):
             _analyze_create_entity(plain_text, entities, req.language, linked_ranges,
                                    ents=analysis.entities()) +
             _analyze_alias(plain_text, entities, linked_ranges) +
-            _analyze_typo(plain_text, req.language, words_plain, entities) +
+            _analyze_typo(plain_text, req.language, words_plain, entities, ignore_words=ignore_words) +
             _analyze_synonym(plain_text, req.language, words_plain) +
             analysis.rule_suggestions(req.confidence_threshold) +
             five_senses +
