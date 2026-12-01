@@ -175,10 +175,11 @@ def _rewrite_markdown_links(project_path: str, short_type: str, keep_id: str | i
 
             original = content
             for mid in merge_ids:
-                # Replace {{short_type:merge_id|text}} with {{short_type:keep_id|text}}
-                pattern = r'\{\{' + re.escape(short_type) + r':' + str(mid) + r'\|'
-                replacement = '{{' + short_type + ':' + str(keep_id) + '|'
-                content = re.sub(pattern, replacement, content)
+                # Replace {{short_type:merge_id|text}} and {{short_type:merge_id:extra|text}}
+                # while preserving any trailing :extra header segments.
+                pattern = r'\{\{' + re.escape(short_type) + r':' + re.escape(str(mid)) + r'(?=(?::[^|}]*)?\|)'
+                replacement = '{{' + short_type + ':' + str(keep_id)
+                content = re.sub(pattern, lambda _m, rep=replacement: rep, content)
 
             if content != original:
                 with open(md_file, "w", encoding="utf-8") as f:

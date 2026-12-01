@@ -3,6 +3,7 @@ FleshNote API — Chapter Routes
 CRUD operations for chapters: list, create, load content, save content.
 """
 
+import html
 import os
 import sqlite3
 import re
@@ -84,14 +85,15 @@ _SHORT_TO_ENTITY_TYPE = {v: k for k, v in _ENTITY_TYPE_TO_SHORT.items()}
 
 
 def _entity_md_to_html(content: str, quicknote_types: dict = None) -> str:
-    """Convert {{type:id|text}} markers to TipTap entity-link spans during chapter load."""
-    pattern = r'\{\{(char|loc|item|lore|group|quicknote|annotation):([^|]+)\|([^}]+)\}\}'
+    """Convert {{type:id|text}} and {{type:id:extra|text}} markers to TipTap spans on load."""
+    pattern = r'\{\{(char|loc|item|lore|group|quicknote|annotation):([^:|}]+)(?::([^|}]*))?\|([^}]+)\}\}'
     note_types = quicknote_types or {}
 
     def replacer(match):
         short_type = match.group(1)
         entity_id = match.group(2)
-        text = match.group(3)
+        entity_extra = match.group(3)
+        text = match.group(4)
         full_type = _SHORT_TO_ENTITY_TYPE.get(short_type, short_type)
         extra = ''
         if full_type == 'quicknote' and entity_id in note_types:
@@ -100,6 +102,8 @@ def _entity_md_to_html(content: str, quicknote_types: dict = None) -> str:
             css_class = f'entity-link {full_type} note-type-{nt.lower()}'
         else:
             css_class = f'entity-link {full_type}'
+        if entity_extra:
+            extra += f' data-entity-extra="{html.escape(entity_extra, quote=True)}"'
         return (
             f'<span data-entity-type="{full_type}" data-entity-id="{entity_id}"{extra} '
             f'class="{css_class}">{text}</span>'
@@ -109,14 +113,23 @@ def _entity_md_to_html(content: str, quicknote_types: dict = None) -> str:
 
 
 def _entity_html_to_md(content: str) -> str:
-    """Convert TipTap entity-link spans to {{type:id|text}} markers during chapter save."""
-    pattern = r'<span[^>]*?data-entity-type="([^"]+)"[^>]*?data-entity-id="([^"]+)"[^>]*?>([^<]+)</span>'
+    """Convert TipTap entity-link spans to {{type:id|text}} or {{type:id:extra|text}} on save."""
+    pattern = r'<span([^>]*?data-entity-type="[^"]+"[^>]*?)>([^<]+)</span>'
 
     def replacer(match):
-        full_type = match.group(1)
-        entity_id = match.group(2)
-        text = match.group(3)
+        attrs = match.group(1)
+        text = match.group(2)
+        type_m = re.search(r'data-entity-type="([^"]+)"', attrs)
+        id_m = re.search(r'data-entity-id="([^"]+)"', attrs)
+        if not type_m or not id_m:
+            return match.group(0)
+        full_type = type_m.group(1)
+        entity_id = id_m.group(1)
+        extra_m = re.search(r'data-entity-extra="([^"]*)"', attrs)
+        entity_extra = html.unescape(extra_m.group(1)) if extra_m and extra_m.group(1) else ""
         short_type = _ENTITY_TYPE_TO_SHORT.get(full_type, full_type)
+        if entity_extra:
+            return f'{{{{{short_type}:{entity_id}:{entity_extra}|{text}}}}}'
         return f'{{{{{short_type}:{entity_id}|{text}}}}}'
 
     return re.sub(pattern, replacer, content)
@@ -130,9 +143,9 @@ def _update_entity_appearances(cursor, chapter_id: int, md_content: str):
     # Strip HTML for proper word counting
     plain = re.sub(r'<[^>]+>', ' ', md_content)
 
-    # IDs are UUIDs since the UUID migration; capture up to the pipe (no int
-    # cast) exactly like _update_foreshadowings / _update_knowledge_offsets.
-    pattern = r'\{\{(char|loc|item|lore|group|quicknote|annotation):([^|]+)\|[^}]+\}\}'
+    # IDs are UUIDs since the UUID migration; capture up to any trailing :extra
+    # or the pipe (no int cast) exactly like _update_foreshadowings / _update_knowledge_offsets.
+    pattern = r'\{\{(char|loc|item|lore|group|quicknote|annotation):([^:|}]+)(?::[^|}]*)?\|[^}]+\}\}'
     seen = set()
     for match in re.finditer(pattern, md_content):
         short_type = match.group(1)
