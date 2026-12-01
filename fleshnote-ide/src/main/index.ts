@@ -231,17 +231,10 @@ function addWordToSpellcheckDictionary(session: Electron.Session, word: string):
   }
 }
 
-async function syncSpellcheckDictionary(
-  session: Electron.Session,
-  projectPath: string
-): Promise<void> {
-  try {
-    const data = await backendGet(
-      `/api/project/spellcheck/ignore?project_path=${encodeURIComponent(projectPath)}`
-    )
-    for (const word of data?.ignore_list ?? []) addWordToSpellcheckDictionary(session, word)
-  } catch (err) {
-    console.warn('Failed to sync spellcheck ignore list:', err)
+function seedSpellcheckDictionary(session: Electron.Session, words: unknown): void {
+  if (!Array.isArray(words)) return
+  for (const word of words) {
+    if (typeof word === 'string') addWordToSpellcheckDictionary(session, word)
   }
 }
 
@@ -781,8 +774,9 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('api:loadProject', async (event, projectPath) => {
-    void syncSpellcheckDictionary(event.sender.session, projectPath)
-    return await backendPost('/api/project/load', { project_path: projectPath })
+    const result = await backendPost('/api/project/load', { project_path: projectPath })
+    seedSpellcheckDictionary(event.sender.session, result?.config?.spellcheck_ignore_list)
+    return result
   })
 
   ipcMain.handle('api:migrateProject', async (_event, projectPath) => {
@@ -1733,8 +1727,9 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('api:spellCheckIgnore', async (event, payload) => {
+    const result = await backendPost('/api/project/spellcheck/ignore', payload)
     if (payload?.word) addWordToSpellcheckDictionary(event.sender.session, payload.word)
-    return await backendPost('/api/project/spellcheck/ignore', payload)
+    return result
   })
 
   // ── Janitor ────────────────────────────────────────

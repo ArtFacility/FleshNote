@@ -62,6 +62,29 @@ class TestGrammaticalSynonyms(unittest.TestCase):
             "extremely"
         )
 
+    def test_additional_irregular_verbs_and_case_preservation(self):
+        self.assertEqual(J._grammatical_synonym("saw", "understand", "v"), "understood")
+        self.assertEqual(J._grammatical_synonym("Said", "state", "v"), "Stated")
+        self.assertEqual(J._grammatical_synonym("SAID", "state", "v"), "STATED")
+
+    def test_hunspell_rejects_unrecognized_regular_inflections(self):
+        class FakeSpell:
+            def __init__(self, valid):
+                self.valid = valid
+            def lookup(self, word):
+                return word in self.valid
+
+        spell = FakeSpell({"whispered", "stepped"})
+        self.assertEqual(J._grammatical_synonym("said", "whisper", "v", spell=spell), "whispered")
+        self.assertEqual(J._grammatical_synonym("walked", "step", "v", spell=spell), "stepped")
+        self.assertEqual(J._grammatical_synonym("walked", "forego", "v", spell=spell), None)
+
+    def test_valid_adjectives_and_non_english_candidates_are_not_rejected(self):
+        self.assertEqual(J._grammatical_synonym("big", "enormous", "s"), "enormous")
+        self.assertEqual(J._grammatical_synonym("bad", "terrified", "a"), "terrified")
+        self.assertEqual(J._grammatical_synonym("good", "stunning", "s"), "stunning")
+        self.assertEqual(J._grammatical_synonym("nagyon", "gyors", "a", language="hu"), "gyors")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -422,6 +422,15 @@ class TestTypoSuggestions(unittest.TestCase):
         self.assertEqual(len(saturday), 1, cards)
         self.assertEqual(saturday[0]["replacement"], "Saturday")
 
+    def test_project_ignore_list_words_are_skipped_by_janitor(self):
+        text = "She greeted Zzqword in London."
+        flagged_without_ignore = J._analyze_typo(text, "en", text, [])
+        self.assertEqual([c["matched_text"] for c in flagged_without_ignore], ["Zzqword"])
+        self.assertEqual(
+            J._analyze_typo(text, "en", text, [], ignore_words={"zzqword"}),
+            []
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

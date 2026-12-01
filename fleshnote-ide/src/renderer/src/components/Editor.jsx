@@ -2545,10 +2545,13 @@ export default function Editor({
           window.api.spellCheckIgnore({ project_path: projectPath, word })
             .catch(err => console.error('Failed to add to ignore list:', err))
             .finally(() => {
+              if (editor.isDestroyed) return
               const dom = editor.view.dom
               const previous = dom.getAttribute('spellcheck')
               dom.setAttribute('spellcheck', 'false')
-              requestAnimationFrame(() => dom.setAttribute('spellcheck', previous ?? 'true'))
+              requestAnimationFrame(() => {
+                if (!editor.isDestroyed) dom.setAttribute('spellcheck', previous ?? 'true')
+              })
             })
           closeContextMenu()
         }}

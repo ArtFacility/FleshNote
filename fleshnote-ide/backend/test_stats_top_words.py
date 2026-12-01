@@ -57,29 +57,36 @@ class TestTopWordsTokenization(unittest.TestCase):
         conn.close()
         return {item["word"]: item["count"] for item in json.loads(raw)}
 
-    def test_contractions_are_not_split_into_fragments(self):
-        self.write_chapter("We'll walk home. I'll walk again. We'll walk together.")
+    def test_contractions_are_not_split_into_fragments_and_filtered_in_en(self):
+        self.write_chapter("We'll walk home. I'll walk again. We'll walk together. Don't stop, don’t wait.")
         counts = self.top_words()
         self.assertNotIn("ll", counts)
+        self.assertNotIn("don", counts)
+        self.assertNotIn("we'll", counts)
+        self.assertNotIn("don't", counts)
+        self.assertNotIn("don’t", counts)
         self.assertEqual(counts.get("walk"), 3)
-        self.assertEqual(counts.get("we'll"), 2)
 
-    def test_curly_apostrophes_are_not_split(self):
-        self.write_chapter("We’ll walk home. I’ll walk again.")
+    def test_curly_and_straight_apostrophes_merge_for_content_words(self):
+        self.write_chapter("At five o'clock we met. By six o’clock we left. We’ll walk again.")
         counts = self.top_words()
         self.assertNotIn("ll", counts)
-        self.assertEqual(counts.get("walk"), 2)
+        self.assertNotIn("we'll", counts)
+        self.assertNotIn("we’ll", counts)
+        self.assertEqual(counts.get("o'clock"), 2)
 
     def test_possessive_of_an_entity_is_filtered(self):
         conn = sqlite3.connect(os.path.join(self.dir, "fleshnote.db"))
         conn.execute("INSERT INTO characters VALUES ('Ahab')")
         conn.commit()
         conn.close()
-        self.write_chapter("Ahab's ship sailed. Ahab's ship returned.")
+        self.write_chapter("Ahab's ship sailed. Ahab’s ship returned.")
         counts = self.top_words()
         self.assertNotIn("ahab", counts)
         self.assertNotIn("ahab's", counts)
+        self.assertNotIn("ahab’s", counts)
         self.assertNotIn("s", counts)
+        self.assertEqual(counts.get("ship"), 2)
 
     def test_stale_cached_fragments_are_refreshed_on_stats_read(self):
         self.write_chapter("We'll walk home.")
