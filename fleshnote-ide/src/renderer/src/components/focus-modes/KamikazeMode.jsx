@@ -1,14 +1,14 @@
 import React, { useEffect, useState, useRef } from 'react';
 import '../../styles/editor.css';
+import { useKamikazeExplosion, KamikazeParticleLayer } from './KamikazeExplosion';
 
 export default function KamikazeMode({ editor }) {
     const [idleTime, setIdleTime] = useState(0);
-    const [particles, setParticles] = useState([]);
     const idleTimerRef = useRef(null);
-    const particleIdRef = useRef(0);
     const lastInteractionRef = useRef(Date.now());
+    const { particles, spawnExplosion, clearParticles } = useKamikazeExplosion();
 
-    // 60 seconds total: 50s quiet, 5s countdown, then boom
+    // 60 seconds total: 55s quiet, 5s countdown, then boom
     const IDLE_LIMIT = 60;
     const COUNTDOWN_START = 55;
 
@@ -17,62 +17,91 @@ export default function KamikazeMode({ editor }) {
         setIdleTime(0);
     };
 
-    const spawnExplosion = (x, y, text) => {
-        const newParticles = text.split('').map((char) => {
-            const angle = Math.random() * Math.PI * 2;
-            const velocity = 50 + Math.random() * 150;
-            return {
-                id: particleIdRef.current++,
-                char,
-                x,
-                y,
-                vx: Math.cos(angle) * velocity,
-                vy: Math.sin(angle) * velocity - 100, // Upward bias
-                rotation: Math.random() * 360,
-                color: ['#ff4444', '#ff8844', '#ffdd44'][Math.floor(Math.random() * 3)],
-                life: 1.0,
-            };
-        });
-        setParticles(prev => [...prev.slice(-100), ...newParticles]);
-    };
-
     const deleteLastWord = () => {
         if (!editor || editor.isEmpty) return;
 
-        // Find the last word boundaries
         const state = editor.state;
-        const text = state.doc.textContent;
-        if (!text) return;
+        const doc = state.doc;
+        const blocks = [];
+        doc.descendants((node, pos) => {
+            if (node.isTextblock) {
+                blocks.push({ node, pos });
+                return false;
+            }
+            return true;
+        });
+        if (blocks.length === 0) return;
 
-        // Simple regex to find the last chunk of non-whitespace characters
-        const match = text.match(/([^\s]+)\s*$/);
-        if (!match) {
-            // If just whitespace or something weird, delete 1 char
-            const pos = state.doc.content.size - 1;
-            editor.commands.deleteRange({ from: pos - 1, to: pos });
-            return;
+        // Clean up a trailing empty top-level paragraph before eating into the previous block.
+        const lastBlock = blocks[blocks.length - 1];
+        if (lastBlock.node.content.size === 0 && blocks.length > 1) {
+            const $pos = doc.resolve(lastBlock.pos);
+            if ($pos.depth === 0 && doc.childCount > 1) {
+                editor.chain().command(({ tr }) => {
+                    tr.setMeta('fleshnoteKamikaze', true);
+                    tr.delete(lastBlock.pos, lastBlock.pos + lastBlock.node.nodeSize);
+                    return true;
+                }).run();
+                return;
+            }
         }
 
-        const wordToDelete = match[1];
-        const wordLength = match[0].length;
+        // Find the last textblock that actually contains content.
+        let targetBlock = null;
+        for (let i = blocks.length - 1; i >= 0; i--) {
+            if (blocks[i].node.content.size > 0) {
+                targetBlock = blocks[i];
+                break;
+            }
+        }
+        if (!targetBlock) return;
 
-        // This is a naive deletion from the end of the document.
-        // It assumes the editor cursor is near the end, or we just want to eat the document from the bottom up.
-        const endPos = state.doc.content.size - 1; // 1 before the very end
-        const startPos = Math.max(0, endPos - wordLength);
+        // Map visible characters in this textblock to exact ProseMirror positions.
+        let chars = '';
+        const posMap = [];
+        const basePos = targetBlock.pos + 1;
+        targetBlock.node.forEach((child, offset) => {
+            const pmStart = basePos + offset;
+            if (child.isText) {
+                for (let k = 0; k < child.text.length; k++) {
+                    posMap.push(pmStart + k);
+                    chars += child.text[k];
+                }
+            } else if (child.isLeaf) {
+                posMap.push(pmStart);
+                chars += child.type.name === 'hardBreak' ? ' ' : '\uFFFC';
+            }
+        });
+        posMap.push(basePos + targetBlock.node.content.size);
+        if (!chars) return;
 
-        // Try to get coordinates for the explosion
+        const match = chars.match(/([^\s]+)\s*$/);
+        let from;
+        let to;
+        let wordToDelete;
+        if (!match) {
+            from = posMap[Math.max(0, chars.length - 1)];
+            to = posMap[chars.length];
+            wordToDelete = chars.slice(-1);
+        } else {
+            wordToDelete = match[1];
+            from = posMap[match.index];
+            to = posMap[chars.length];
+        }
+        if (!(to > from)) return;
+
+        // Resolve screen coordinates before deleting the range.
         let coords = { left: window.innerWidth / 2, top: window.innerHeight / 2 };
         try {
-            // Tiptap coordinate resolution
-            const view = editor.view;
-            coords = view.coordsAtPos(endPos);
+            coords = editor.view.coordsAtPos(to);
         } catch (e) { /* ignore */ }
 
-        // Execute deletion
-        editor.commands.deleteRange({ from: startPos, to: endPos });
+        editor.chain().command(({ tr }) => {
+            tr.setMeta('fleshnoteKamikaze', true);
+            tr.delete(from, to);
+            return true;
+        }).run();
 
-        // Spawn VFX
         spawnExplosion(coords.left, coords.top, wordToDelete);
     };
 
@@ -107,38 +136,15 @@ export default function KamikazeMode({ editor }) {
             }
         }, 1000);
 
-        // Physics loop for particles
-        let animationFrame;
-        let lastTime = performance.now();
-        const updateParticles = (time) => {
-            const dt = (time - lastTime) / 1000;
-            lastTime = time;
-
-            setParticles(currentParticles => {
-                if (currentParticles.length === 0) return currentParticles;
-                const updated = currentParticles.map(p => ({
-                    ...p,
-                    x: p.x + p.vx * dt,
-                    y: p.y + p.vy * dt,
-                    vy: p.vy + 400 * dt, // Gravity
-                    rotation: p.rotation + 200 * dt,
-                    life: p.life - dt * 1.5
-                })).filter(p => p.life > 0);
-                return updated;
-            });
-            animationFrame = requestAnimationFrame(updateParticles);
-        };
-        animationFrame = requestAnimationFrame(updateParticles);
-
         return () => {
             if (editorDom) {
                 editorDom.removeEventListener('keydown', handleInteraction);
                 editorDom.removeEventListener('mousedown', handleInteraction);
             }
             clearInterval(idleTimerRef.current);
-            cancelAnimationFrame(animationFrame);
+            clearParticles();
         };
-    }, [editor]);
+    }, [editor, clearParticles]);
 
     const isCountingDown = idleTime >= COUNTDOWN_START && idleTime < IDLE_LIMIT;
     const timeLeft = IDLE_LIMIT - idleTime;
@@ -163,23 +169,7 @@ export default function KamikazeMode({ editor }) {
             )}
 
             {/* Explosive Particles */}
-            {particles.map(p => (
-                <div key={p.id} style={{
-                    position: 'fixed', // Fixed so it coordinates globally with coordsAtPos
-                    left: p.x,
-                    top: p.y,
-                    transform: `translate(-50%, -50%) rotate(${p.rotation}deg) scale(${p.life})`,
-                    color: p.color,
-                    fontWeight: 'bold',
-                    fontSize: '24px',
-                    pointerEvents: 'none',
-                    zIndex: 9999,
-                    opacity: p.life,
-                    textShadow: '0 0 8px rgba(255,0,0,0.8)'
-                }}>
-                    {p.char}
-                </div>
-            ))}
+            <KamikazeParticleLayer particles={particles} />
 
             <style>{`
                 @keyframes kamikazePulse {

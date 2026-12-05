@@ -110,7 +110,8 @@ def _read_chapter_md(project_path: str, md_filename: Optional[str]) -> str:
 def _create_snapshot(cursor, project_path: str, chapter_id: str, kind: str,
                      label: Optional[str] = None, session_id: Optional[str] = None,
                      session_hash: Optional[str] = None,
-                     snapshot_html: Optional[str] = None) -> Optional[str]:
+                     snapshot_html: Optional[str] = None,
+                     force_snapshot: bool = False) -> Optional[str]:
     """Snapshot the chapter's prose (or provided HTML before later auto-saves).
     Returns snapshot id, or None if skipped (unchanged content for a non-manual snapshot,
     or missing chapter)."""
@@ -135,7 +136,7 @@ def _create_snapshot(cursor, project_path: str, chapter_id: str, kind: str,
     # from other devices (imported by a sync) don't count: a session that starts from
     # text a sync brought in still gets its own start frame, which the replay needs
     # to tell where that session picked up.
-    if kind == "session":
+    if kind == "session" and not force_snapshot:
         cursor.execute(
             "SELECT prose_hash FROM chapter_snapshots WHERE chapter_id=? AND device_id=? "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (chapter_id, sync_core.DEVICE_ID))
