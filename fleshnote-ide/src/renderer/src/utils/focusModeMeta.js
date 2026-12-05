@@ -1,4 +1,4 @@
-import { focusCategoryFor } from './pentimentoRecorder'
+import { focusCategoryFor } from './pentimentoRecorder.js'
 
 export const FOCUS_THEMES = {
   rewarding: {

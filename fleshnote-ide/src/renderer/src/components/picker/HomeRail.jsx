@@ -52,6 +52,11 @@ const Icons = {
       <line x1="12" y1="8" x2="12.01" y2="8" />
     </svg>
   ),
+  Play: () => (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <polygon points="6 3 20 12 6 21 6 3" />
+    </svg>
+  ),
 }
 
 export default function HomeRail({
@@ -119,6 +124,16 @@ export default function HomeRail({
         >
           <Icons.Stack />
           {t('picker.navCollect', 'Collect reviews')}
+        </button>
+
+        <div className="picker-nav-label">{t('picker.navPentimento', 'Pentimento')}</div>
+        <button
+          type="button"
+          className={`picker-nav-item ${section === 'replay' ? 'active' : ''}`}
+          onClick={() => onSection('replay')}
+        >
+          <Icons.Play />
+          {t('picker.navReplay', 'Pentimento Replay')}
         </button>
 
         <div className="picker-nav-label">{t('picker.navApp', 'App')}</div>
