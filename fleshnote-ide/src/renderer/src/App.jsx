@@ -5,6 +5,7 @@ import StoryArchitectSuite from './components/StoryArchitectSuite'
 import NewProjectChoiceModal from './components/NewProjectChoiceModal'
 import FleshNoteIDE from './components/FleshNoteIDE'
 import ReviewerIDE from './components/ReviewerIDE'
+import FlptmPlayer from './components/FlptmPlayer'
 import IncomingReviewModal from './components/IncomingReviewModal'
 import TitleBar from './components/TitleBar'
 import { applyToProject, applyIfUnset } from './utils/pentimentoVerification'
@@ -21,6 +22,7 @@ export default function App() {
   const [startMode, setStartMode] = useState('write') // 'write' | 'import' (the new-book flow)
   const [showChoiceModal, setShowChoiceModal] = useState(false)
   const [reviewSession, setReviewSession] = useState(null)
+  const [flptmSession, setFlptmSession] = useState(null)
   // the start screen reopens on the Reviewer tab after a review is closed
   const [pickerSection, setPickerSection] = useState('projects')
   // returned review files to import into the project being opened: { paths, key }
@@ -201,9 +203,20 @@ export default function App() {
     setCurrentView('picker')
   }
 
+  const handleOpenFlptm = (res) => {
+    setFlptmSession(res)
+    setCurrentView('flptm')
+  }
+
+  const handleCloseFlptm = () => {
+    setFlptmSession(null)
+    setPickerSection('replay')
+    setCurrentView('picker')
+  }
+
   return (
     <div className="ide-root">
-      <TitleBar projectName={projectConfig?.project_name || reviewSession?.pkg?.snapshot?.project?.title} />
+      <TitleBar projectName={projectConfig?.project_name || reviewSession?.pkg?.snapshot?.project?.title || flptmSession?.payload?.book?.title} />
       {currentView === 'picker' && (
         <>
           <ProjectPicker
@@ -213,6 +226,7 @@ export default function App() {
             onCreateNew={handleCreateNew}
             onOpenReviewer={handleOpenReviewer}
             onImportReviews={handleImportReviews}
+            onOpenFlptm={handleOpenFlptm}
             initialSection={pickerSection}
           />
           {showChoiceModal && (
@@ -256,6 +270,15 @@ export default function App() {
           key={reviewSession.path}
           session={reviewSession}
           onClose={handleCloseReviewer}
+        />
+      )}
+
+      {currentView === 'flptm' && flptmSession && (
+        <FlptmPlayer
+          payload={flptmSession.payload}
+          fileName={flptmSession.fileName}
+          verification={flptmSession.verification}
+          onClose={handleCloseFlptm}
         />
       )}
 

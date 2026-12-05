@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
 import {
   FLPTM_MAGIC,
   isFlptmBytes,
@@ -8,7 +9,10 @@ import {
   applyFlptmDelta,
   reconstructFlptmFrames,
   unpackWpmTrace,
+  verifyFlptmPayload,
+  buildFlptmReplaySteps,
 } from './flptmFormat.js'
+import { applyEdits } from './pentimentoReplay.js'
 
 function encodeTestFlptm(obj) {
   const gz = gzipSync(Buffer.from(JSON.stringify(obj), 'utf-8'))
@@ -71,4 +75,123 @@ test('unpackWpmTrace restores [para, word, wpm] triples from delta-packed arrays
     [2, 1, 102],
   ])
   assert.deepEqual(unpackWpmTrace([]), [])
+})
+
+test('verifyFlptmPayload verifies SHA-256 chains across ms-delta and raw ISO timestamps and detects tamper', async () => {
+  const ts1 = '2026-12-01T10:00:00.125Z'
+  const ts2 = '2026-12-01T10:00:01.125Z'
+  const ts3 = '2026-12-01T11:00:00Z'
+
+  const fp1 = `insert|0|0|5|Hello|${ts1}`
+  const fp2 = `insert|0|5|6| world|${ts2}`
+  const h1 = createHash('sha256').update('' + fp1 + fp2).digest('hex')
+
+  const fp3 = `delete|0|5|6| world|${ts3}`
+  const h2 = createHash('sha256').update(h1 + fp3).digest('hex')
+
+  const payload = {
+    v: 1,
+    mode: 'verifiable',
+    redacted: false,
+    chapters: [{
+      id: '1',
+      num: 1,
+      title: 'Ch 1',
+      sessions: [
+        { id: 's0', n: 1, dev: 'd0', t0: ts1, h: h1, ph: null },
+        { id: 's1', n: 2, dev: 'd0', t0: ts3, h: h2, ph: h1 },
+      ],
+      frames: [{ k: 'live', p: -1, b: ['Hello'] }],
+      proof: {
+        ops: {
+          s0: {
+            t0_ms: Date.parse(ts1),
+            rows: [
+              [0, 0, 0, 0, 5, 'Hello', 500, 0],
+              [1000, 0, 0, 5, 6, ' world', 400, 0],
+            ],
+          },
+          s1: {
+            t0_ms: null,
+            rows: [[ts3, 1, 0, 5, 6, ' world', 0, 2]],
+          },
+        },
+        receipts: [{ s: 's0', status: 'anchored' }, { s: 's1', status: 'pending' }],
+      },
+    }],
+  }
+
+  const okReport = await verifyFlptmPayload(payload)
+  assert.equal(okReport.ok, true)
+  assert.equal(okReport.verifiable, true)
+  assert.equal(okReport.verifiedSessions, 2)
+  assert.equal(okReport.totalSealedSessions, 2)
+  assert.equal(okReport.anchoredReceipts, 1)
+  assert.deepEqual(okReport.issues, [])
+
+  // Tamper one op text -> fails
+  payload.chapters[0].proof.ops.s0.rows[0][5] = 'Hacked'
+  const badReport = await verifyFlptmPayload(payload)
+  assert.equal(badReport.ok, false)
+  assert.equal(badReport.issues.length, 1)
+})
+
+test('buildFlptmReplaySteps compiles WPM pacing, Kamikaze bursts, restore, and find/replace cleanly', () => {
+  const payload = {
+    v: 1,
+    mode: 'replay',
+    redacted: false,
+    devices: { d0: { kind: 'desktop', ordinal: 1 } },
+    chapters: [{
+      id: '1',
+      num: 1,
+      title: 'Ch 1',
+      sessions: [
+        // Block 1 ('typed words') at 120 WPM -> 100ms per char
+        { id: 's0', n: 1, dev: 'd0', t0: '2026-12-01T10:00:00Z', w: [1, 0, 120, 0, 1, 120], src: { 1: [11, 0, 0] } },
+        // Kamikaze session with machine-eaten words
+        { id: 's1', n: 2, dev: 'd0', t0: '2026-12-01T10:10:00Z', fm: 'kamikaze', fc: 'punishing', fg: 200, ok: true, kb: [[2, 'eaten words']], kd: 2 },
+        // Restore
+        { id: 's2', n: 3, dev: 'd0', t0: '2026-12-01T10:20:00Z', ev: { kind: 'restore', from_time: '2026-12-01T10:00:00Z' } },
+        // Find & replace
+        { id: 's3', n: 4, dev: 'd0', t0: '2026-12-01T10:30:00Z', ev: { kind: 'find_replace', query: 'typed', replacement: 'written', count: 1 } },
+      ],
+      frames: [
+        { k: 'session', p: -1, s: 's0', dev: 'd0', b: ['a', 'b', ''] },
+        { k: 'session', p: 0, s: 's0', dev: 'd0', m: { b: [0, 0, 1], w: [0, 1, 0] }, d: [['=', 2], ['-', 1], ['+', 'typed words']] },
+        { k: 'session', p: 1, s: 's1', dev: 'd0', d: [['=', 3]] },
+        { k: 'restore', p: 1, s: 's2', dev: 'd0', d: [['=', 3]] },
+        { k: 'find_replace', p: 3, s: 's3', dev: 'd0', d: [['=', 2], ['~', 0, 6, 'written']] },
+      ],
+    }],
+  }
+
+  const { steps } = buildFlptmReplaySteps(payload, 0)
+  assert.ok(steps.length > 0)
+
+  // Verify WPM delay of 100ms (12000 / 120) was attached to 'typed words' edit
+  const addStep = steps.find(st => st.type === 'edit' && st.kind === 'add')
+  assert.ok(addStep)
+  assert.equal(addStep.edits[0].delay, 100)
+
+  // Verify Kamikaze explosions were generated
+  const kamiStep = steps.find(st => st.type === 'edit' && st.edits?.some(e => e.type === 'kamikaze_del'))
+  assert.ok(kamiStep)
+  assert.deepEqual(kamiStep.edits.filter(e => e.type === 'kamikaze_del').map(e => e.word), ['words', 'eaten'])
+
+  // Verify Find & Replace glow steps exist
+  assert.equal(steps.filter(st => st.type === 'find_replace_glow').length, 2)
+
+  // Simulate executing all steps from Frame 0 to end -> must match final frame
+  let paras = []
+  for (const st of steps) {
+    if (st.type === 'set' || st.type === 'find_replace_glow') {
+      paras = [...st.paras]
+    } else if (st.type === 'edit') {
+      if (st.kind === 'add') paras.splice(st.index, 0, applyEdits('', st.edits))
+      else if (st.kind === 'mod') paras[st.index] = applyEdits(paras[st.index] || '', st.edits)
+      else if (st.kind === 'del') paras.splice(st.index, 1)
+    }
+  }
+  assert.deepEqual(paras, ['a', 'b', 'written words'])
 })
