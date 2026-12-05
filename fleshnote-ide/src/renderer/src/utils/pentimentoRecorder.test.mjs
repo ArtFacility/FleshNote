@@ -129,3 +129,126 @@ test('Focus Mode >=5 minutes promotes even with fewer than 50 words', async () =
     await rec.stop()
   }
 })
+
+// Minimal fake ProseMirror Doc / Transaction matching ProseMirror block offsets
+// (each block takes 1 open token + text + 1 close token, so block i content starts at sum + 1).
+function makeFakeDoc(paragraphs) {
+  const nodes = paragraphs.map((text) => ({
+    textBetween: (from, to) => text.slice(from, to),
+    content: { size: text.length },
+  }))
+  const blockStarts = []
+  let acc = 0
+  for (const p of paragraphs) {
+    blockStarts.push(acc)
+    acc += p.length + 2
+  }
+  return {
+    content: { size: acc },
+    childCount: nodes.length,
+    child: (i) => nodes[i],
+    forEach: (fn) => nodes.forEach((n, idx) => fn(n, idx)),
+    resolve: (pos) => {
+      for (let i = 0; i < paragraphs.length; i++) {
+        const bStart = blockStarts[i]
+        const contentStart = bStart + 1
+        const contentEnd = contentStart + paragraphs[i].length
+        if (pos <= contentEnd + 1 || i === paragraphs.length - 1) {
+          if (pos === bStart) return { depth: 0, index: () => i, start: () => bStart }
+          return { depth: 1, index: () => i, start: () => contentStart }
+        }
+      }
+      return { depth: 0, index: () => 0, start: () => 0 }
+    },
+  }
+}
+
+function makeFakeTx(beforeParas, afterParas, { from = 0, meta = {} } = {}) {
+  const before = makeFakeDoc(beforeParas)
+  const doc = makeFakeDoc(afterParas)
+  return {
+    docChanged: true,
+    before,
+    doc,
+    docs: [before],
+    steps: [{ from }],
+    getMeta: (k) => meta[k],
+  }
+}
+
+test('Kamikaze deletion immediately promotes held Focus session even below word/time threshold', async () => {
+  const api = mockApi()
+  const rec = new PentimentoRecorder(api)
+  rec._recovered = true
+  try {
+    await rec.start('/proj', '1', true)
+    rec.s.sessionId = 'sess-pre'
+    rec.s.buffer.push({ timestamp: '2026-11-18T10:00:00Z', op_type: 'insert', para_index: 0, char_offset: 0, length: 5, text_content: 'Hello', duration_ms: 100, source: 'human', seq: 0 })
+
+    rec.enterFocus({
+      mode: 'kamikaze',
+      goal: 150,
+      startWordCount: 1,
+      startTime: Date.now(),
+      preFocusHtml: '<p>Hello</p>',
+    })
+
+    // Simulate a stale human key hint within 500ms — Kamikaze meta must override to 'machine'.
+    rec.hint('text')
+    const tx = makeFakeTx(['Hello world'], ['Hello'], { from: 6, meta: { fleshnoteKamikaze: true } })
+    rec.onTransaction(tx)
+
+    assert.equal(rec.s.focus?.mode, 'kamikaze')
+    assert.equal(rec.s.focusHold, null)
+    await rec.s.starting
+    await rec.s.flushChain
+
+    const preEnd = api.calls.find(c => c[0] === 'end' && c[1] === 'sess-pre')
+    assert.equal(preEnd[2].snapshot_html, '<p>Hello</p>')
+
+    const kamiFlush = api.calls.find(c => c[0] === 'flush' && c[1] !== 'sess-pre')
+    assert.ok(kamiFlush)
+    const ops = kamiFlush[3].ops
+    const delOp = ops.find(o => o.op_type === 'delete')
+    assert.ok(delOp)
+    assert.equal(delOp.source, 'machine')
+    assert.equal(delOp.text_content, ' world')
+  } finally {
+    await rec.stop()
+  }
+})
+
+test('inserting or deleting a paragraph above shifts wpmSamples block indices (respecting focusHold floor)', async () => {
+  const api = mockApi()
+  const rec = new PentimentoRecorder(api)
+  rec._recovered = true
+  try {
+    await rec.start('/proj', '1', true)
+    // Pre-focus sample in block 0
+    rec.s.wpmSamples.push([0, 0, 80])
+
+    rec.enterFocus({
+      mode: 'normal',
+      startWordCount: 1,
+      startTime: Date.now(),
+      preFocusHtml: '<p>Pre</p>',
+    })
+
+    // Sample recorded in focus block 1 (index 1 in wpmSamples)
+    rec.s.wpmSamples.push([1, 0, 95], [1, 1, 105])
+
+    // Insert empty paragraph above block 1 (at start of block 1: PM pos 6)
+    const txIns = makeFakeTx(['Pre', 'Focus words'], ['Pre', '', 'Focus words'], { from: 6 })
+    rec.onTransaction(txIns)
+
+    // Pre-focus sample [0, 0, 80] stays at 0; focus samples shift 1 -> 2
+    assert.deepEqual(rec.s.wpmSamples, [[0, 0, 80], [2, 0, 95], [2, 1, 105]])
+
+    // Delete that empty paragraph again (PM pos 6)
+    const txDel = makeFakeTx(['Pre', '', 'Focus words'], ['Pre', 'Focus words'], { from: 6 })
+    rec.onTransaction(txDel)
+    assert.deepEqual(rec.s.wpmSamples, [[0, 0, 80], [1, 0, 95], [1, 1, 105]])
+  } finally {
+    await rec.stop()
+  }
+})

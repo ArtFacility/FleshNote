@@ -436,6 +436,9 @@ export default class PentimentoRecorder {
   _resolveSource(transaction) {
     const h = this._inputHint
     this._inputHint = null
+    try {
+      if (transaction.getMeta && transaction.getMeta('fleshnoteKamikaze')) return 'machine'
+    } catch { /* noop */ }
     const hint = h && Date.now() - h.t <= HINT_TTL_MS ? h.source : null
     if (hint === 'text' || hint === 'undo') return 'human'
     if (hint === 'paste') return 'paste'
@@ -455,6 +458,8 @@ export default class PentimentoRecorder {
     const st = this.s
     if (!st.enabled || st.closed || !transaction?.docChanged) return
     if (!st.focusHold) this._ensureSession(st)
+    let isKamikaze = false
+    try { isKamikaze = Boolean(transaction.getMeta && transaction.getMeta('fleshnoteKamikaze')) } catch { /* noop */ }
     const source = this._resolveSource(transaction)
     const now = Date.now()
 
@@ -511,10 +516,24 @@ export default class PentimentoRecorder {
         const A = flatInfo(docB)
         const B = flatInfo(docA)
         if (A.flat === B.flat) continue // marks, attributes, wrapping: no text changed
-        const { s, del, ins } = flatDiff(A.flat, B.flat, flatHint(docB, A, tr.steps[i].from ?? 0))
+        const { s, del, ins } = flatDiff(A.flat, B.flat, flatHint(docB, A, tr.steps[i]?.from ?? 0))
+        const locA = flatLocate(A, s)
+        const delBreaks = del ? (del.match(/\n/g) || []).length : 0
+        const insBreaks = ins ? (ins.match(/\n/g) || []).length : 0
+        const paraDelta = insBreaks - delBreaks
+        if (paraDelta !== 0 && st.wpmSamples.length) {
+          const sampleFloor = st.focusHold && !st.focusHold.promoted ? st.focusHold.wpmStart : 0
+          const shiftFrom = (paraDelta > 0 && locA.offset === 0 && !del) ? locA.para : locA.para + 1
+          for (let si = sampleFloor; si < st.wpmSamples.length; si++) {
+            if (st.wpmSamples[si][0] >= shiftFrom) {
+              st.wpmSamples[si][0] = Math.max(locA.para, st.wpmSamples[si][0] + paraDelta)
+            }
+          }
+          st.wpmDirty = true
+        }
         const src = trSource === 'key' ? (!ins || /^[\n￼]+$/.test(ins) ? 'human' : 'machine') : trSource
         if (del) {
-          this._appendDelete(st, s, flatLocate(A, s), del, now, src)
+          this._appendDelete(st, s, locA, del, now, src)
           hadDelete = true
         }
         if (ins) {
@@ -531,8 +550,14 @@ export default class PentimentoRecorder {
 
     this._sampleWpm(st, flatInfo(finalDoc), chunks, wpmChars, hadDelete, now)
 
-    if (!st.focusHold && st.buffer.length >= FLUSH_COUNT) this._flush(st)
-    else if (now - this._lastStash >= STASH_EVERY_MS) this._writeStash(st)
+    if (isKamikaze && st.focusHold && !st.focusHold.promoted) {
+      this._promoteFocus(st)
+      return
+    }
+
+    const activeSt = this.s
+    if (!activeSt.focusHold && activeSt.buffer.length >= FLUSH_COUNT) this._flush(activeSt)
+    else if (now - this._lastStash >= STASH_EVERY_MS) this._writeStash(activeSt)
   }
 
   // Per-word typing-speed sampling: one [para, wordOffset, wpm] triple per completed

@@ -604,10 +604,11 @@ def _seal_session(cur, project_path: str, session_id: str, end_time: Optional[st
         prose_history_on = (pcfg is None) or (str(pcfg["config_value"]).lower() != "false")
         if prose_history_on:
             from routes.chapter_history import _create_snapshot
+            force_snap = bool(f_mode == "kamikaze" and len(ops) > 0)
             snapshot_id = _create_snapshot(
                 cur, project_path, sess["chapter_id"], snapshot_kind,
                 session_id=session_id, session_hash=session_hash,
-                snapshot_html=snapshot_html)
+                snapshot_html=snapshot_html, force_snapshot=force_snap)
     except Exception:
         snapshot_id = None
 

@@ -1,8 +1,23 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { diffParagraphs, inlineChange, cleanProse } from '../utils/proseDiff'
+import { diffParagraphs, inlineChange, cleanProse, cleanProseWithBlocks } from '../utils/proseDiff'
 import { FOCUS_THEMES, resolveFocusMeta } from '../utils/focusModeMeta'
 import FocusFlagBadge, { FocusCategoryIcon } from './FocusBadge'
+import { useKamikazeExplosion, KamikazeParticleLayer } from './focus-modes/KamikazeExplosion'
+import {
+  replayParents,
+  applyEdits,
+  buildCadence,
+  buildWpmCadence,
+  wordIndexArray,
+  insCharFinalPositions,
+  buildTransitionWpmKeys,
+  deriveSrcTallies,
+  formatReplaySnapshotLabel,
+  applyKamikazeReplay,
+} from '../utils/pentimentoReplay'
+
+export { replayParents, buildWpmCadence, wordIndexArray, insCharFinalPositions, deriveSrcTallies }
 
 // Continuous effort palette (no watercolor, no hard buckets). Churn slides teal→amber→red;
 // night blends toward violet; heat (time) drives the fill intensity.
@@ -22,7 +37,9 @@ function heatColor(p) {
 function htmlToParagraphs(html) {
   try {
     const doc = new DOMParser().parseFromString(html || '', 'text/html')
-    return Array.from(doc.body.querySelectorAll('p, h1, h2, h3, h4, blockquote, pre')).map(b => b.textContent || '')
+    const top = Array.from(doc.body.children || [])
+    if (top.length > 0) return top.map(b => b.textContent || '')
+    return Array.from(doc.body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, blockquote, pre')).map(b => b.textContent || '')
   } catch { return [] }
 }
 
@@ -35,7 +52,6 @@ function fmtDuration(ms) {
 }
 
 const countWords = (s) => { const t = (s || '').trim(); return t ? t.split(/\s+/).filter(Boolean).length : 0 }
-const NBSP = / /g
 
 function escapeRegex(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -156,179 +172,6 @@ function deviceName(info, t) {
   return info.ordinal > 1 ? `${base} ${info.ordinal}` : base
 }
 
-// Which earlier frame each replay frame was written from. Devices write in parallel,
-// so the chronologically previous frame is often another device's copy: diffing
-// against it would show one device "deleting" the other's work. Frames are oldest
-// first: { session_id, device_id, prose_hash, isLive }. Returns one index per frame
-// (-1 for the first). In order of preference:
-//   1. an earlier frame of ANOTHER device with exactly this text (a sync brought it in)
-//   2. the session's own start frame
-//   3. the latest frame of the session its chain continues from (previous_session_hash)
-//   4. the device's own previous frame (the live text belongs to this device)
-//   5. the previous frame
-export function replayParents(frames, sessions, currentDevice) {
-  const byId = new Map((sessions || []).map(s => [s.id, s]))
-  const byHash = new Map()
-  for (const s of sessions || []) if (s.session_hash) byHash.set(s.session_hash, s)
-  const latestBefore = (i, pred) => {
-    for (let j = i - 1; j >= 0; j--) if (pred(frames[j])) return j
-    return -1
-  }
-  return frames.map((f, i) => {
-    if (i === 0) return -1
-    const dev = f.isLive ? currentDevice : f.device_id
-    if (f.prose_hash) {
-      const j = latestBefore(i, g => g.prose_hash === f.prose_hash && g.device_id && g.device_id !== dev)
-      if (j >= 0) return j
-    }
-    if (f.session_id) {
-      const j = latestBefore(i, g => g.session_id === f.session_id)
-      if (j >= 0) return j
-      let s = byId.get(f.session_id)
-      const seen = new Set()
-      while (s && s.previous_session_hash && !seen.has(s.id)) {
-        seen.add(s.id)
-        const parent = byHash.get(s.previous_session_hash)
-        if (!parent) break
-        const k = latestBefore(i, g => g.session_id === parent.id)
-        if (k >= 0) return k
-        s = parent
-      }
-    }
-    if (dev) {
-      const j = latestBefore(i, g => g.device_id === dev)
-      if (j >= 0) return j
-    }
-    return i - 1
-  })
-}
-
-// Apply a full inlineChange edit list to a string (used for timeline scrubbing).
-function applyEdits(str, edits) {
-  let s = str
-  for (const e of edits) {
-    if (e.type === 'ins') s = s.slice(0, e.pos) + e.ch + s.slice(e.pos)
-    else s = s.slice(0, e.pos) + s.slice(e.pos + 1)
-  }
-  return s
-}
-
-// Turn a writing session's captured ops into a per-inserted-char delay stream (ms),
-// so a matched edit is typed with the writer's real cadence/pauses. Returns null
-// when the ops don't reasonably match the text added in this transition — the
-// caller then falls back to synthetic pacing (content is snapshot-driven either way).
-function buildCadence(ops, insCount, addedText) {
-  if (!ops || !ops.length || !insCount) return null
-  const stream = []
-  let opsText = ''
-  for (const o of ops) {
-    if (o.op_type !== 'insert' && o.op_type !== 'paste') continue
-    const txt = (o.text_content || '').replace(NBSP, '')
-    if (!txt.length) continue
-    opsText += txt
-    const per = Math.max(6, Math.min(180, Math.round((o.duration_ms || 0) / txt.length)))
-    for (let k = 0; k < txt.length; k++) stream.push(per)
-  }
-  if (!stream.length) return null
-  const A = addedText.replace(/\s+/g, '').length
-  const O = opsText.replace(/\s+/g, '').length
-  if (A > 0) { const r = O / A; if (r < 0.5 || r > 2) return null } // volumes too different → synthetic
-  const out = new Array(insCount)
-  for (let i = 0; i < insCount; i++) out[i] = i < stream.length ? stream[i] : 40
-  return out
-}
-
-// Per-word typing-speed pacing from a session's `wpm_trace` — [para, wordOffset, wpm]
-// triples recorded by the editor (offsets computed live at typing time, so mid-session
-// deletions self-correct). Each inserted char is matched to its (paragraph, word) in
-// the end-state text; chars with no sample (or past the trace) play at a default
-// 40 WPM. Returns null when the trace clearly doesn't belong to this transition —
-// the caller then falls back to ops cadence, then synthetic pacing.
-const clampWpm = (w) => Math.max(10, Math.min(300, Math.round(w) || 40))
-export function buildWpmCadence(trace, insKeys, insCount) {
-  if (!trace || !trace.length || !insCount || !insKeys || insKeys.length !== insCount) return null
-  const byKey = new Map()
-  for (const t of trace) {
-    if (!Array.isArray(t) || t.length < 3) return null
-    byKey.set(`${t[0]}:${t[1]}`, clampWpm(t[2])) // later samples (retypes) win
-  }
-  let matched = 0
-  const out = new Array(insCount)
-  for (let i = 0; i < insCount; i++) {
-    const w = byKey.get(insKeys[i])
-    if (w != null) { out[i] = 12000 / w; matched++ }
-    else out[i] = 300 // 40 WPM default
-  }
-  if (matched / insCount < 0.15) return null
-  return out
-}
-
-// Word index (whitespace-token ordinal) of every char position in a paragraph.
-export function wordIndexArray(text) {
-  const out = new Array(text.length)
-  let w = -1
-  let inWord = false
-  for (let i = 0; i < text.length; i++) {
-    if (/\s/.test(text[i])) { inWord = false; out[i] = Math.max(0, w) }
-    else {
-      if (!inWord) { w++; inWord = true }
-      out[i] = w
-    }
-  }
-  return out
-}
-
-// Final index (in the end-state paragraph) of each ins char, in edit order.
-// inlineChange edits can be non-contiguous (swapped words), so positions must be
-// simulated, not assumed — cheap at paragraph scale.
-export function insCharFinalPositions(before, edits) {
-  const live = []
-  for (const ch of (before || '')) live.push({ ch })
-  const marked = []
-  for (const e of edits) {
-    if (e.type === 'del') { if (e.pos >= 0 && e.pos < live.length) live.splice(e.pos, 1) }
-    else { const o = { slot: marked.length }; marked.push(o); live.splice(e.pos, 0, o) }
-  }
-  const out = new Array(marked.length).fill(0)
-  let idx = 0
-  for (const o of live) { if (o.slot !== undefined) out[o.slot] = idx; idx++ }
-  return out
-}
-
-// Provenance runes: walk the steps up to the current playback position,
-// maintaining each paragraph's source mix ({ h, p, m } char counts). add/del
-// steps shift paragraph indices exactly like the playback's splices do.
-export function deriveSrcTallies(simSteps, currentStepIndex) {
-  const map = {}
-  if (!simSteps) return map
-  const shiftFrom = (from, delta) => {
-    const shifted = {}
-    for (const k of Object.keys(map)) {
-      const n = parseInt(k, 10)
-      if (delta < 0 && n === from) continue
-      shifted[n >= from ? n + delta : n] = map[k]
-    }
-    for (const k of Object.keys(map)) delete map[k]
-    Object.assign(map, shifted)
-  }
-  const end = Math.min(currentStepIndex, simSteps.length - 1)
-  for (let i = 0; i <= end; i++) {
-    const st = simSteps[i]
-    if (st.type === 'set') {
-      for (const k of Object.keys(map)) delete map[k]
-    } else if (st.type === 'edit') {
-      if (st.kind === 'del') {
-        shiftFrom(st.index, -1)
-      } else {
-        if (st.kind === 'add') shiftFrom(st.index, 1)
-        // mods without op data keep the paragraph's existing story
-        if (st._tally || st.kind === 'add') map[st.index] = st._tally || null
-      }
-    }
-  }
-  return map
-}
-
 export default function PentimentoTab({ projectPath, chapters, projectConfig, activeChapter }) {
   const { t } = useTranslation()
   const [showcase, setShowcase] = useState(false)
@@ -363,9 +206,30 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   const [caretPara, setCaretPara] = useState(null)
   const [caretOffset, setCaretOffset] = useState(0)
   const [glowState, setGlowState] = useState(null)
+  const [kamikazeFlash, setKamikazeFlash] = useState(false)
 
   const simTimerRef = useRef(null)
   const activeParaRef = useRef(null)
+  const paperRef = useRef(null)
+  const caretRef = useRef(null)
+  const kamikazeFlashTimerRef = useRef(null)
+  const { particles, spawnExplosion, clearParticles } = useKamikazeExplosion()
+
+  const triggerKamikazeFlash = useCallback(() => {
+    setKamikazeFlash(true)
+    if (kamikazeFlashTimerRef.current) clearTimeout(kamikazeFlashTimerRef.current)
+    kamikazeFlashTimerRef.current = setTimeout(() => {
+      setKamikazeFlash(false)
+      kamikazeFlashTimerRef.current = null
+    }, 520)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (kamikazeFlashTimerRef.current) clearTimeout(kamikazeFlashTimerRef.current)
+      clearParticles()
+    }
+  }, [clearParticles])
 
   const rebuildTextUpTo = useCallback((stepsList, targetIdx) => {
     let nextParas = []
@@ -408,7 +272,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setEventStep(null)
     setCaretPara(null)
     setGlowState(null)
-  }, [])
+    setKamikazeFlash(false)
+    clearParticles()
+  }, [clearParticles])
 
   const startSimulation = useCallback(async () => {
     if (!projectPath || !chapterId) return
@@ -462,6 +328,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         }, t)
         states.push({
           html: res?.content_html || '', session_num: s.session_num, session_id: s.session_id,
+          kind: s.kind, label: s.label,
           device_id: s.device_id || s.snapshot_device_id || null, prose_hash: s.prose_hash,
           isMerge: s.kind === 'merge' || !!sess?.is_merge,
           isRestore: s.kind === 'restore' || !!sess?.is_restore,
@@ -486,14 +353,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
 
       // A session-start baseline snapshot shares its session_id with the end snapshot
       // that follows it — label it as the session's starting state, not a duplicate.
-      const labelFor = (snap, ordinal, isStart) => {
-        if (snap?.isLive && !snap?.session_id) return t('pentimento.finalState', 'Final state')
-        if (snap?.isMerge) return t('pentimento.mergeStep', 'Copies merged')
-        const n = (typeof snap?.session_num === 'number' ? snap.session_num : ordinal)
-        return isStart
-          ? t('pentimento.sessionStart', 'Session {{n}} — start', { n })
-          : t('history.session', 'Session {{n}}', { n })
-      }
+      const labelFor = (snap, ordinal, isStart) => formatReplaySnapshotLabel(snap, ordinal, isStart, t)
       const isStartFrame = (snap, next) =>
         !snap?.isLive && next && !next.isLive && snap.session_id && snap.session_id === next.session_id
 
@@ -600,11 +460,16 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             currentParas = [...afterParas]
             continue
           }
-          const targetProse = cleanProse(snap.html)
+          const targetBlocks = cleanProseWithBlocks(snap.html)
+          const targetProse = targetBlocks.text
+          const sessOps = opsBySession.get(snap.session_id) || []
+          const hasKamikazeWipes = !isStartFrame(snap, states[i + 1])
+            && snap.focus?.mode === 'kamikaze'
+            && sessOps.some(o => o.op_type === 'delete' && o.source === 'machine' && (o.text_content || '').trim())
           if (!snap.session_id && !snap.isMerge && currentParas.join('\n') === targetProse) {
             continue
           }
-          if (snap.isLive && currentParas.join('\n') === targetProse) {
+          if (snap.isLive && !hasKamikazeWipes && currentParas.join('\n') === targetProse) {
             continue
           }
           // Play this frame from the frame it was written from. When that isn't what's
@@ -619,24 +484,24 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             }
           }
           const isStart = isStartFrame(snap, states[i + 1])
-          sessionStep(labelFor(snap, i + 1, isStart), snap.device_id,
-            { merge: !!snap.isMerge, focus: isStart ? null : (snap.focus || null) })
 
           // Snapshot-anchored: diff full paragraph text, patch only what changed.
-          const chunks = diffParagraphs(currentParas.join('\n'), cleanProse(snap.html))
-          const txSteps = []
+          const chunks = diffParagraphs(currentParas.join('\n'), targetProse)
+          let txSteps = []
           const nextParas = []
           let idx = 0
           for (const ch of chunks) {
             if (ch.type === 'same') { nextParas.push(ch.text); idx++ }
             else if (ch.type === 'mod') {
               const { edits, addedText, removedText } = inlineChange(ch.before, ch.after)
-              txSteps.push({ type: 'edit', kind: 'mod', index: idx, edits, deletedWords: countWords(removedText), _added: addedText, _before: ch.before, _tally: tallyFor(snap.session_id, idx) })
+              const blockIdx = targetBlocks.lineToBlock[idx] ?? idx
+              txSteps.push({ type: 'edit', kind: 'mod', index: idx, edits, deletedWords: countWords(removedText), _added: addedText, _before: ch.before, _tally: tallyFor(snap.session_id, blockIdx) })
               nextParas.push(ch.after); idx++
             }
             else if (ch.type === 'add') {
               const { edits, addedText } = inlineChange('', ch.text)
-              txSteps.push({ type: 'edit', kind: 'add', index: idx, edits, deletedWords: 0, _added: addedText, _tally: tallyFor(snap.session_id, idx) })
+              const blockIdx = targetBlocks.lineToBlock[idx] ?? idx
+              txSteps.push({ type: 'edit', kind: 'add', index: idx, edits, deletedWords: 0, _added: addedText, _tally: tallyFor(snap.session_id, blockIdx) })
               nextParas.push(ch.text); idx++
             }
             else if (ch.type === 'del') {
@@ -646,30 +511,23 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             }
           }
 
-          // Pacing overlay: type this transition's added chars with the session's
-          // per-word speeds when available, else its real op cadence, else synthetic.
-          const insRefs = []
-          const insKeys = []
-          let addedAll = ''
-          const wordIdCache = new Map()
-          for (const st of txSteps) {
-            addedAll += (st._added || '')
-            if (!st.edits.some(e => e.type === 'ins')) continue
-            let wordIds = wordIdCache.get(st.index)
-            if (!wordIds) {
-              wordIds = wordIndexArray(nextParas[st.index] || '')
-              wordIdCache.set(st.index, wordIds)
-            }
-            const finals = insCharFinalPositions(st._before || '', st.edits)
-            let k = 0
-            for (const e of st.edits) {
-              if (e.type !== 'ins') continue
-              insRefs.push(e)
-              insKeys.push(`${st.index}:${wordIds[finals[k++]] ?? 0}`)
+          let focusMetaForStep = isStart ? null : (snap.focus || null)
+          if (!isStart && snap.focus?.mode === 'kamikaze') {
+            const kami = applyKamikazeReplay(txSteps, sessOps, currentParas, targetBlocks.lineToBlock)
+            txSteps = kami.steps
+            if (kami.kamikazeDeletedWords > 0 && focusMetaForStep) {
+              focusMetaForStep = { ...focusMetaForStep, kamikazeDeletedWords: kami.kamikazeDeletedWords }
             }
           }
+
+          sessionStep(labelFor(snap, i + 1, isStart), snap.device_id,
+            { merge: !!snap.isMerge, focus: focusMetaForStep })
+
+          // Pacing overlay: type this transition's added chars with the session's
+          // per-word speeds when available, else its real op cadence, else synthetic.
+          const { insRefs, insKeys, addedAll } = buildTransitionWpmKeys(snap.html, txSteps, nextParas)
           const cadence = buildWpmCadence(wpmBySession.get(snap.session_id), insKeys, insRefs.length)
-            || buildCadence(opsBySession.get(snap.session_id), insRefs.length, addedAll)
+            || buildCadence(sessOps, insRefs.length, addedAll)
           if (cadence) insRefs.forEach((e, k) => { e.delay = cadence[k] })
 
           for (const st of txSteps) steps.push(st)
@@ -713,7 +571,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setSimSteps([])
     setSimParas([])
     setGlowState(null)
-  }, [])
+    setKamikazeFlash(false)
+    clearParticles()
+  }, [clearParticles])
 
   const restartSimulation = useCallback(() => {
     setIsPlaying(false)
@@ -730,11 +590,13 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setCaretPara(null)
     setCaretOffset(0)
     setGlowState(null)
+    setKamikazeFlash(false)
+    clearParticles()
 
     setTimeout(() => {
       setIsPlaying(true)
     }, 100)
-  }, [])
+  }, [clearParticles])
 
   const togglePlay = useCallback(() => {
     setIsPlaying(prev => !prev)
@@ -842,6 +704,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   useEffect(() => {
     if (simTimerRef.current) clearTimeout(simTimerRef.current)
     if (!isPlaying || !simSteps || simSteps.length === 0 || currentStepIndex >= simSteps.length) {
+      setKamikazeFlash(false)
       if (currentStepIndex >= simSteps.length && simSteps.length > 0) {
         setIsPlaying(false)
       }
@@ -926,6 +789,10 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           setSimParas(prev => { const next = [...prev]; next.splice(step.index, 1); return next })
         }
         if (step.deletedWords) setSimDeleted(prev => prev + step.deletedWords)
+        if (eventStep?.kamikazeBanner) {
+          setEventText('')
+          setEventStep(null)
+        }
         setCaretPara(null)
         setCurrentStepIndex(prev => prev + 1)
         setCurrentOpCharIndex(0)
@@ -934,6 +801,57 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     }
 
     const e = edits[k]
+    if (e.type === 'kamikaze_warn') {
+      const delay = Math.max(80, (e.delay ?? 420) / speedMultiplier)
+      const nextEdit = edits[k + 1]
+      if (nextEdit?.type === 'kamikaze_del') {
+        setCaretPara(step.index)
+        setCaretOffset(nextEdit.pos + nextEdit.length)
+      }
+      triggerKamikazeFlash()
+      setEventText(t('pentimento.kamikazeEating', 'Kamikaze · deleting idle words'))
+      setEventStep({ focus: { category: 'punishing' }, kamikazeBanner: true })
+      simTimerRef.current = setTimeout(() => {
+        setCurrentOpCharIndex(prev => prev + 1)
+      }, delay)
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
+    }
+
+    if (e.type === 'kamikaze_del') {
+      const delay = Math.max(30, (e.delay ?? 320) / speedMultiplier)
+      simTimerRef.current = setTimeout(() => {
+        let x = window.innerWidth / 2
+        let y = window.innerHeight / 2
+        const caretRect = caretRef.current?.getBoundingClientRect?.()
+        if (caretRect && (caretRect.width > 0 || caretRect.height > 0)) {
+          x = caretRect.left
+          y = caretRect.top + caretRect.height * 0.4
+        } else {
+          const paraRect = activeParaRef.current?.getBoundingClientRect?.() || paperRef.current?.getBoundingClientRect?.()
+          if (paraRect) {
+            x = paraRect.left + Math.min(paraRect.width * 0.5, 220)
+            y = paraRect.top + 20
+          }
+        }
+        spawnExplosion(x, y, e.word)
+        triggerKamikazeFlash()
+        setSimParas(prev => {
+          const next = [...prev]
+          const cur = next[step.index] || ''
+          next[step.index] = cur.slice(0, e.pos) + cur.slice(e.pos + e.length)
+          return next
+        })
+        setCaretPara(step.index)
+        setCaretOffset(e.pos)
+        setCurrentOpCharIndex(prev => prev + 1)
+      }, delay)
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
+    }
+
     const base = e.delay != null ? e.delay : (e.type === 'ins' ? 42 : 22)
     const delay = Math.max(1, base / speedMultiplier)
 
@@ -955,7 +873,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     return () => {
       if (simTimerRef.current) clearTimeout(simTimerRef.current)
     }
-  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier])
+  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, eventStep, t])
 
   useEffect(() => {
     if (!projectPath) return
@@ -1079,13 +997,15 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
               </span>
             </div>
 
-            <div style={{
+            <div ref={paperRef} style={{
               flex: 1,
               overflowY: 'auto',
               background: activeFocusTheme ? activeFocusTheme.paperBg : 'var(--bg-surface)',
-              border: `1px solid ${activeFocusTheme ? activeFocusTheme.paperBorder : 'var(--border-subtle)'}`,
-              boxShadow: activeFocusTheme ? activeFocusTheme.paperGlow : 'none',
-              transition: 'background 0.55s ease, border-color 0.55s ease, box-shadow 0.55s ease',
+              border: `1px solid ${kamikazeFlash ? 'rgba(255, 68, 68, 0.75)' : (activeFocusTheme ? activeFocusTheme.paperBorder : 'var(--border-subtle)')}`,
+              boxShadow: kamikazeFlash
+                ? 'inset 0 0 110px rgba(255, 40, 40, 0.35)'
+                : (activeFocusTheme ? activeFocusTheme.paperGlow : 'none'),
+              transition: 'background 0.55s ease, border-color 0.25s ease, box-shadow 0.25s ease',
               borderRadius: 4,
               padding: 24,
               fontFamily: 'var(--font-serif)',
@@ -1131,7 +1051,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
 
               {simParas.map((paraText, idx) => {
                 const caret = (
-                  <span style={{
+                  <span ref={caretRef} style={{
                     display: 'inline-block',
                     width: 2,
                     height: '1.15em',
@@ -1197,6 +1117,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
                       {hudFocus.completed
                         ? t('pentimento.focusCompleted', 'Completed')
                         : t('pentimento.focusUnfinished', 'Exited early')}
+                      {hudFocus.kamikazeDeletedWords > 0
+                        ? ` · ${hudFocus.kamikazeDeletedWords} ${t('pentimento.kamikazeEaten', 'eaten by Kamikaze')}`
+                        : ''}
                     </div>
                   </div>
                 </div>
@@ -1408,6 +1331,8 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           </div>
         </>
       )}
+
+      {simMode && <KamikazeParticleLayer particles={particles} />}
 
       {showcase && (
         <ShowcaseModal onClose={() => setShowcase(false)}

@@ -1,7 +1,7 @@
 // node --test src/renderer/src/utils/proseDiff.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanProse, diffParagraphs, inlineChange } from './proseDiff.js'
+import { cleanProse, cleanProseWithBlocks, diffParagraphs, inlineChange } from './proseDiff.js'
 
 const kinds = (a, b) => diffParagraphs(a, b).map((c) => c.type)
 
@@ -85,4 +85,62 @@ test('in-place edits of a pair still reproduce the new text', () => {
     s = e.type === 'ins' ? s.slice(0, e.pos) + e.ch + s.slice(e.pos) : s.slice(0, e.pos) + s.slice(e.pos + 1)
   }
   assert.equal(s, ch.after)
+})
+
+test('inlineChange deletes right-to-left like Backspace and preserves final string', () => {
+  const cases = [
+    ['Hello world', ''],
+    ['The quick brown fox', 'The fox'],
+    ['The quick brown fox', 'The slow fox'],
+    ['ab cd ef', 'ab xy ef'],
+  ]
+  for (const [before, after] of cases) {
+    const { edits } = inlineChange(before, after)
+    const dels = edits.filter(e => e.type === 'del')
+    assert.ok(dels.length > 0)
+    for (let i = 1; i < dels.length; i++) {
+      assert.ok(dels[i].pos < dels[i - 1].pos, `expected RTL deletion order for ${before} -> ${after}`)
+    }
+    for (const d of dels) assert.equal(typeof d.ch, 'string')
+    let s = before
+    for (const e of edits) {
+      s = e.type === 'ins' ? s.slice(0, e.pos) + e.ch + s.slice(e.pos) : s.slice(0, e.pos) + s.slice(e.pos + 1)
+    }
+    assert.equal(s, after)
+  }
+})
+
+test('cleanProseWithBlocks matches cleanProse and maps lists, br, hr, and blockquotes to top-level blocks', () => {
+  const samples = [
+    '',
+    'Plain text\nSecond line',
+    '<p>One</p><p>Two</p>',
+    '<ul><li><p>a</p></li><li><p>b</p></li></ul><p>typed words</p>',
+    '<p>Line one<br>Line two</p><p>Next block</p>',
+    '<blockquote><p>Quote 1</p><p>Quote 2</p></blockquote><p>After quote</p>',
+    '<p>Before rule</p><hr><p>After rule</p>',
+    '<h1>Title</h1><p>{{char:1|Alice}} spoke</p>',
+    '<p></p><p>After blank</p>',
+    '<p>First</p><p></p><p>Third</p>',
+  ]
+  for (const html of samples) {
+    const res = cleanProseWithBlocks(html)
+    assert.equal(res.lines.join('\n'), cleanProse(html), `text mismatch for ${html}`)
+    assert.equal(res.lineToBlock.length, res.lines.length)
+    assert.equal(res.lineWordBase.length, res.lines.length)
+  }
+
+  const list = cleanProseWithBlocks('<ul><li><p>a</p></li><li><p>b</p></li></ul><p>typed words</p>')
+  assert.deepEqual(list.lines, ['a', '', 'b', '', 'typed words'])
+  assert.deepEqual(list.lineToBlock, [0, 0, 0, 0, 1])
+  assert.deepEqual(list.lineWordBase, [0, 1, 1, 2, 0])
+
+  const br = cleanProseWithBlocks('<p>Line one<br>Line two</p><p>Next block</p>')
+  assert.deepEqual(br.lines, ['Line one', 'Line two', 'Next block'])
+  assert.deepEqual(br.lineToBlock, [0, 0, 1])
+  assert.deepEqual(br.lineWordBase, [0, 2, 0])
+
+  const hr = cleanProseWithBlocks('<p>Before rule</p><hr><p>After rule</p>')
+  assert.deepEqual(hr.lines, ['Before rule', 'After rule'])
+  assert.deepEqual(hr.lineToBlock, [0, 2])
 })
