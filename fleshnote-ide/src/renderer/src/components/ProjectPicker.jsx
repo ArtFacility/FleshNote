@@ -10,6 +10,7 @@ import HomeRail from './picker/HomeRail'
 import ProjectListPane from './picker/ProjectListPane'
 import ReviewerHome from './picker/ReviewerHome'
 import CollectHome from './picker/CollectHome'
+import ReplayHome from './picker/ReplayHome'
 
 export default function ProjectPicker({
   workspacePath,
@@ -18,6 +19,7 @@ export default function ProjectPicker({
   onCreateNew,
   onOpenReviewer,
   onImportReviews,
+  onOpenFlptm,
   initialSection = 'projects',
 }) {
   const { t, i18n } = useTranslation()
@@ -276,6 +278,9 @@ export default function ProjectPicker({
             workspacePath={workspacePath}
             onImport={onImportReviews}
           />
+        )}
+        {section === 'replay' && (
+          <ReplayHome onOpenFlptm={onOpenFlptm} />
         )}
 
         <div className="picker-lang">

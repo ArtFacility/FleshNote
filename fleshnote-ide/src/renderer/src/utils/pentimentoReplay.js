@@ -3,6 +3,84 @@ import { cleanProseWithBlocks, inlineChange } from './proseDiff.js'
 const NBSP = / /g
 const countWords = (s) => { const t = (s || '').trim(); return t ? t.split(/\s+/).filter(Boolean).length : 0 }
 
+export function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function alignQueryRanges(before, after, query, replacement) {
+  if (!query) return null
+  const re = new RegExp(escapeRegex(query), 'gi')
+  const matches = []
+  let m
+  while ((m = re.exec(before)) !== null) {
+    matches.push([m.index, m.index + m[0].length])
+    if (m[0].length === 0) break
+  }
+  if (!matches.length) return null
+
+  const repLen = (replacement || '').length
+  const gaps = []
+  let pos = 0
+  for (const [s, e] of matches) {
+    gaps.push(before.slice(pos, s))
+    pos = e
+  }
+  gaps.push(before.slice(pos))
+
+  if (!after.startsWith(gaps[0]) || !after.endsWith(gaps[gaps.length - 1])) return null
+
+  const afterSpans = []
+  let cursor = gaps[0].length
+  for (let i = 1; i < gaps.length; i++) {
+    const gap = gaps[i]
+    let nextGapIdx
+    if (i === gaps.length - 1) {
+      nextGapIdx = after.length - gap.length
+    } else if (gap.length > 0) {
+      const exactAtRep = cursor + repLen
+      if (after.slice(exactAtRep, exactAtRep + gap.length) === gap) {
+        nextGapIdx = exactAtRep
+      } else {
+        nextGapIdx = after.indexOf(gap, cursor)
+      }
+    } else {
+      nextGapIdx = cursor + repLen
+    }
+    if (nextGapIdx < cursor) return null
+    if (nextGapIdx > cursor) afterSpans.push([cursor, nextGapIdx])
+    cursor = nextGapIdx + gap.length
+  }
+  if (cursor !== after.length) return null
+  return { beforeSpans: matches, afterSpans }
+}
+
+export function computeFindReplaceHighlights(beforeParas, afterParas, meta) {
+  const beforeHighlights = new Map()
+  const afterHighlights = new Map()
+  const count = Math.max(beforeParas.length, afterParas.length)
+  for (let p = 0; p < count; p++) {
+    const b = beforeParas[p] ?? ''
+    const a = afterParas[p] ?? ''
+    if (b === a) continue
+
+    const aligned = alignQueryRanges(b, a, meta?.query, meta?.replacement)
+    if (aligned) {
+      if (aligned.beforeSpans.length) beforeHighlights.set(p, aligned.beforeSpans)
+      if (aligned.afterSpans.length) afterHighlights.set(p, aligned.afterSpans)
+      continue
+    }
+
+    let pre = 0
+    const minLen = Math.min(b.length, a.length)
+    while (pre < minLen && b[pre] === a[pre]) pre++
+    let suf = 0
+    while (suf < minLen - pre && b[b.length - 1 - suf] === a[a.length - 1 - suf]) suf++
+    if (pre < b.length - suf) beforeHighlights.set(p, [[pre, b.length - suf]])
+    if (pre < a.length - suf) afterHighlights.set(p, [[pre, a.length - suf]])
+  }
+  return { beforeHighlights, afterHighlights }
+}
+
 // Which earlier frame each replay frame was written from. Devices write in parallel,
 // so the chronologically previous frame is often another device's copy: diffing
 // against it would show one device "deleting" the other's work. Frames are oldest
