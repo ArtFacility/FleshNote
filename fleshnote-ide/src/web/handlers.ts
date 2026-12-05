@@ -286,6 +286,23 @@ export const webHandlers = {
     }
   },
 
+  'api:pentimentoExportFlptm': async (_e: unknown, payload: any) => {
+    try {
+      const { exports } = await info()
+      const dest = `${exports}/${safeFileName(payload?.defaultName)}.flptm`
+      const res = await backendPost('/api/project/pentimento/export-flptm', {
+        project_path: payload.project_path,
+        dest_path: dest,
+        chapter_id: payload.chapter_id || null,
+        mode: payload.mode || 'replay'
+      })
+      if (res?.status === 'ok') download(res.path || dest)
+      return res
+    } catch (err: any) {
+      return { status: 'error', message: err.message }
+    }
+  },
+
   // ── Reviews (.flreview) ─────────────────────────
   'api:exportReviewPackage': async (_e: unknown, payload: any) => {
     try {

@@ -1050,6 +1050,27 @@ app.whenReady().then(async () => {
   ipcMain.handle('api:pentimentoCompact', async (_e, p) => backendPost('/api/project/pentimento/compact', p))
   ipcMain.handle('api:pentimentoClear', async (_e, p) => backendPost('/api/project/pentimento/clear', p))
   ipcMain.handle('api:pentimentoStorage', async (_e, p) => backendPost('/api/project/pentimento/storage', p))
+  ipcMain.handle('api:pentimentoExportFlptm', async (event, payload) => {
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      if (!win) return { status: 'error', message: 'No window' }
+      const { canceled, filePath } = await saveDialog(win, {
+        title: 'Export Pentimento Replay',
+        defaultPath: join(app.getPath('documents'), `${safeFileName(payload?.defaultName)}.flptm`),
+        filters: [{ name: 'FleshNote Pentimento Replay', extensions: ['flptm'] }]
+      })
+      if (canceled || !filePath) return { status: 'cancelled' }
+      return await backendPost('/api/project/pentimento/export-flptm', {
+        project_path: payload.project_path,
+        dest_path: filePath,
+        chapter_id: payload.chapter_id || null,
+        mode: payload.mode || 'replay'
+      })
+    } catch (err: any) {
+      console.error('Export .flptm failed:', err)
+      return { status: 'error', message: err.message }
+    }
+  })
 
   // Chapter history (prose rollback / Edit History)
   ipcMain.handle('api:chapterHistoryList', async (_e, p) => backendPost('/api/project/chapter/history/list', p))
