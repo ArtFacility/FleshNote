@@ -154,6 +154,17 @@ class HeadAnchorRequest(BaseModel):
     previous_hash: Optional[str] = None
 
 
+class ExportFlptmRequest(BaseModel):
+    project_path: str
+    dest_path: str
+    chapter_id: Optional[str] = None
+    mode: str = "replay"     # 'replay' | 'censored' | 'verifiable'
+
+
+class InspectFlptmRequest(BaseModel):
+    file_path: str
+
+
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
 _SCHEMA_READY = set()   # databases already brought up to date in this process
@@ -1046,3 +1057,36 @@ def storage(req: ProjectScoped):
     est_bytes = op_count * 180 + text_bytes
     return {"op_count": op_count, "estimated_bytes": est_bytes,
             "estimated_mb": round(est_bytes / (1024 * 1024), 2)}
+
+
+@router.post("/api/project/pentimento/export-flptm")
+def export_flptm_route(req: ExportFlptmRequest):
+    """Export one chapter or the full book as a compact .flptm replay package."""
+    import flptm
+    try:
+        return flptm.export_flptm(
+            req.project_path,
+            dest_path=req.dest_path,
+            chapter_id=req.chapter_id,
+            mode=req.mode,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/api/project/pentimento/inspect-flptm")
+def inspect_flptm_route(req: InspectFlptmRequest):
+    """Read, decode, and (when verifiable) verify a .flptm file."""
+    import flptm
+    if not os.path.isfile(req.file_path):
+        raise HTTPException(status_code=404, detail=".flptm file not found")
+    try:
+        with open(req.file_path, "rb") as f:
+            blob = f.read()
+        payload = flptm.decode_flptm(blob)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid .flptm file: {e}")
+    verification = flptm.verify_flptm(payload) if payload.get("mode") == "verifiable" else None
+    return {"status": "ok", "payload": payload, "verification": verification}
