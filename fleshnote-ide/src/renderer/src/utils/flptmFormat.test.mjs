@@ -195,3 +195,47 @@ test('buildFlptmReplaySteps compiles WPM pacing, Kamikaze bursts, restore, and f
   }
   assert.deepEqual(paras, ['a', 'b', 'written words'])
 })
+
+test('buildFlptmReplaySteps applies paste_banner and paste_ins from pf line ranges and preserves end prose', () => {
+  const payload = {
+    v: 1,
+    mode: 'censored',
+    redacted: true,
+    devices: { d0: { kind: 'desktop', ordinal: 1 } },
+    chapters: [{
+      id: '1',
+      num: 1,
+      title: 'Ch 1',
+      sessions: [
+        { id: 's0', n: 1, dev: 'd0', t0: '2026-12-01T10:00:00Z', pd: 6, src: { 0: [6, 0, 0], 1: [0, 32, 0] } },
+      ],
+      frames: [
+        { k: 'session', p: -1, s: 's0', dev: 'd0', b: [''] },
+        { k: 'manual', p: 0, s: 's0', dev: 'd0', pf: [[1, 2]], d: [['-', 1], ['+', 'Intro:'], ['+', 'First pasted line'], ['+', 'Second pasted line']] },
+      ],
+    }],
+  }
+  const { steps } = buildFlptmReplaySteps(payload, 0)
+  const sessStep = steps.find(st => st.type === 'session' && st.pastedWords > 0)
+  assert.ok(sessStep)
+  assert.equal(sessStep.pastedWords, 6)
+
+  const editSteps = steps.filter(st => st.type === 'edit')
+  const pasteStep1 = editSteps.find(st => st.index === 1 && st.kind === 'add')
+  const pasteStep2 = editSteps.find(st => st.index === 2 && st.kind === 'add')
+  assert.ok(pasteStep1.edits.some(e => e.type === 'paste_banner'))
+  assert.ok(pasteStep1.edits.some(e => e.type === 'paste_ins'))
+  assert.deepEqual(pasteStep1._tally, { h: 0, p: 17, m: 0 })
+  assert.ok(pasteStep2.edits.some(e => e.type === 'paste_ins'))
+
+  let paras = []
+  for (const st of steps) {
+    if (st.type === 'set' || st.type === 'find_replace_glow') paras = [...st.paras]
+    else if (st.type === 'edit') {
+      if (st.kind === 'add') paras.splice(st.index, 0, applyEdits('', st.edits))
+      else if (st.kind === 'mod') paras[st.index] = applyEdits(paras[st.index] || '', st.edits)
+      else if (st.kind === 'del') paras.splice(st.index, 1)
+    }
+  }
+  assert.deepEqual(paras, ['Intro:', 'First pasted line', 'Second pasted line'])
+})

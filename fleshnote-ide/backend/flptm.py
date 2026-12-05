@@ -351,7 +351,7 @@ def compute_frame_parents(
 
     def latest_before(i: int, pred) -> int:
         for j in range(i - 1, -1, -1):
-            if pred(frames[j]):
+            if pred(frames[j], j):
                 return j
         return -1
 
@@ -363,13 +363,13 @@ def compute_frame_parents(
         dev = current_device if f.get("is_live") else f.get("device_id")
         p_hash = f.get("prose_hash")
         if p_hash:
-            j = latest_before(i, lambda g: g.get("prose_hash") == p_hash and g.get("device_id") and g.get("device_id") != dev)
+            j = latest_before(i, lambda g, _idx: g.get("prose_hash") == p_hash and g.get("device_id") and g.get("device_id") != dev)
             if j >= 0:
                 parents.append(j)
                 continue
         sid = f.get("session_id")
         if sid:
-            j = latest_before(i, lambda g: g.get("session_id") == sid)
+            j = latest_before(i, lambda g, _idx: g.get("session_id") == sid)
             if j >= 0:
                 parents.append(j)
                 continue
@@ -381,21 +381,51 @@ def compute_frame_parents(
                 parent_s = by_hash.get(s["previous_session_hash"])
                 if not parent_s:
                     break
-                k = latest_before(i, lambda g, pid=parent_s["id"]: g.get("session_id") == pid)
+                k = latest_before(i, lambda g, _idx, pid=parent_s["id"]: g.get("session_id") == pid)
                 if k >= 0:
                     found = k
                     break
                 s = parent_s
             if found >= 0:
+                if dev:
+                    newer = latest_before(
+                        i,
+                        lambda g, idx: idx > found and (current_device if g.get("is_live") else g.get("device_id")) == dev,
+                    )
+                    if newer > found:
+                        found = newer
                 parents.append(found)
                 continue
         if dev:
-            j = latest_before(i, lambda g: g.get("device_id") == dev)
+            j = latest_before(i, lambda g, _idx: (current_device if g.get("is_live") else g.get("device_id")) == dev)
             if j >= 0:
                 parents.append(j)
                 continue
         parents.append(i - 1)
     return parents
+
+
+def resolve_frame_session_id(
+    frames: List[Dict[str, Any]],
+    parents: List[int],
+    i: int,
+) -> Optional[str]:
+    """Attach orphaned session ops to a manual pin when session_end was deduped against it."""
+    f = frames[i]
+    if f.get("session_id"):
+        return f["session_id"]
+    if f.get("kind") != "manual" or f.get("is_live"):
+        return None
+    p = parents[i] if i < len(parents) else -1
+    if p < 0:
+        return None
+    parent_sid = frames[p].get("session_id")
+    if not parent_sid:
+        return None
+    for j in range(p + 1, len(frames)):
+        if frames[j].get("session_id") == parent_sid:
+            return None
+    return parent_sid
 
 
 # ── Timestamp Helpers (exact round-trip for SHA-256 chain verification) ──────
@@ -632,6 +662,66 @@ def _build_chapter_export(
             "line_word_base": live_word_base,
         })
 
+    parents = compute_frame_parents(raw_frames, sess_rows, sync_core.DEVICE_ID)
+
+    # Detect pasted line ranges BEFORE rune redaction so paste replay & badges work in censored mode too.
+    for fi, rf in enumerate(raw_frames):
+        eff_sid = resolve_frame_session_id(raw_frames, parents, fi)
+        rf["eff_sid"] = eff_sid
+        if fi == 0 or not eff_sid or rf["kind"] in ("restore", "find_replace", "merge"):
+            continue
+        p_idx = parents[fi]
+        if p_idx < 0:
+            continue
+        s_ops = ops_by_sess.get(eff_sid, [])
+        paste_lines = set()
+        paste_pieces = []
+        human_lines = set()
+        for o in s_ops:
+            raw_txt = (o["text_content"] or "").replace("\r\n", "\n").replace("\ufffc", "\n").replace("\u00a0", " ")
+            if o["op_type"] == "paste" or o["source"] == "paste":
+                for ln in raw_txt.split("\n"):
+                    t = ln.strip()
+                    if t:
+                        paste_lines.add(t)
+                        if len(t) >= 16:
+                            paste_pieces.append(t)
+            elif o["op_type"] == "insert" and o["source"] != "paste":
+                t = raw_txt.strip()
+                if t:
+                    human_lines.add(t)
+        if not paste_lines:
+            continue
+        prev_lines = raw_frames[p_idx]["lines"]
+        cur_lines = rf["lines"]
+        sm = difflib.SequenceMatcher(None, prev_lines, cur_lines, autojunk=False)
+        matched_indices: List[int] = []
+        for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
+            if tag not in ("insert", "replace"):
+                continue
+            for li in range(j1, j2):
+                norm_ln = cur_lines[li].replace("\u00a0", " ").strip()
+                if not norm_ln:
+                    continue
+                is_paste = (
+                    (norm_ln in paste_lines and (len(norm_ln) >= 16 or norm_ln not in human_lines))
+                    or (len(norm_ln) >= 24 and any(piece in norm_ln or norm_ln in piece for piece in paste_pieces))
+                    or (len(norm_ln) >= 14 and norm_ln not in human_lines and any(
+                        piece.startswith(norm_ln[:14]) or piece.endswith(norm_ln[-14:])
+                        for piece in paste_pieces
+                    ))
+                )
+                if is_paste:
+                    matched_indices.append(li)
+        if matched_indices:
+            ranges: List[List[int]] = []
+            for li in matched_indices:
+                if ranges and ranges[-1][1] + 1 == li:
+                    ranges[-1][1] = li
+                else:
+                    ranges.append([li, li])
+            rf["pf"] = ranges
+
     # Redact historical frames if censored mode (keep final frame unredacted)
     if mode == "censored" and len(raw_frames) > 1:
         for fi in range(len(raw_frames) - 1):
@@ -639,17 +729,19 @@ def _build_chapter_export(
                 raw_frames[fi]["lines"], final_para_set, final_word_set, salt
             )
 
-    parents = compute_frame_parents(raw_frames, sess_rows, sync_core.DEVICE_ID)
     frames_out: List[Dict[str, Any]] = []
     for fi, rf in enumerate(raw_frames):
         p_idx = parents[fi]
         fobj: Dict[str, Any] = {"k": rf["kind"], "p": p_idx}
-        if rf["session_id"] and rf["session_id"] in sess_alias:
-            fobj["s"] = sess_alias[rf["session_id"]]
+        eff_sid = rf.get("eff_sid") or rf.get("session_id")
+        if eff_sid and eff_sid in sess_alias:
+            fobj["s"] = sess_alias[eff_sid]
         if rf["device_id"] and rf["device_id"] in device_aliases:
             fobj["dev"] = device_aliases[rf["device_id"]]
         if rf["label"] and mode != "censored":
             fobj["l"] = rf["label"]
+        if rf.get("pf"):
+            fobj["pf"] = rf["pf"]
 
         lines = rf["lines"]
         n_lines = len(lines)
@@ -705,10 +797,11 @@ def _build_chapter_export(
             except Exception:
                 pass
 
-        # Provenance tally + Kamikaze bursts + marker event + session stats
+        # Provenance tally + Kamikaze bursts + paste count + marker event + session stats
         src_tally: Dict[str, List[int]] = {}
         kami_by_para: Dict[int, List[str]] = {}
         kami_del_words = 0
+        pasted_words = 0
         marker_ev: Optional[Dict[str, Any]] = None
 
         if s_ops:
@@ -745,10 +838,12 @@ def _build_chapter_export(
                 if otype in ("insert", "paste"):
                     typed_words += _word_count(o["text_content"])
                     n_ch = len(o["text_content"] or "") or (o["length"] or 0)
+                    src = o["source"] or ("paste" if otype == "paste" else "human")
+                    if otype == "paste" or src == "paste":
+                        pasted_words += _word_count((o["text_content"] or "").replace("\ufffc", " "))
                     if n_ch > 0:
                         pk = str(o["para_index"] or 0)
                         arr = src_tally.setdefault(pk, [0, 0, 0])
-                        src = o["source"] or ("paste" if otype == "paste" else "human")
                         slot = 1 if src == "paste" else (2 if src == "machine" else 0)
                         arr[slot] += n_ch
                 elif otype == "delete":
@@ -781,6 +876,8 @@ def _build_chapter_export(
                 bursts.append([p_i, txt])
             sobj["kb"] = bursts
             sobj["kd"] = kami_del_words
+        if pasted_words > 0:
+            sobj["pd"] = pasted_words
         if marker_ev:
             sobj["ev"] = marker_ev
 

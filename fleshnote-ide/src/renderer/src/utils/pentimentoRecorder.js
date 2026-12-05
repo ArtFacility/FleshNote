@@ -532,16 +532,23 @@ export default class PentimentoRecorder {
           st.wpmDirty = true
         }
         const src = trSource === 'key' ? (!ins || /^[\n￼]+$/.test(ins) ? 'human' : 'machine') : trSource
+        // Chrome/ProseMirror normalizes a trailing NBSP to an ordinary space right as the
+        // next character is typed; keep the op for flat-doc fidelity, but don't let it
+        // reset the word clock or re-sample the already-finished word at 300 WPM.
+        const isNbspSwap = (del === '\u00a0' && ins.startsWith(' ') && ins.length <= 2)
         if (del) {
           this._appendDelete(st, s, locA, del, now, src)
-          hadDelete = true
+          if (!isNbspSwap) hadDelete = true
         }
         if (ins) {
           const type = ins.length > PASTE_CHARS ? 'paste' : 'insert'
           // a paste is a paste regardless of how the DOM delivered it
           this._appendInsert(st, type, s, flatLocate(B, s), ins, now, type === 'paste' ? 'paste' : src)
-          chunks.push({ flat: s, text: ins, paste: type === 'paste' })
-          wpmChars += ins.length
+          const wpmIns = isNbspSwap ? ins.slice(1) : ins
+          if (wpmIns) {
+            chunks.push({ flat: isNbspSwap ? s + 1 : s, text: wpmIns, paste: type === 'paste' })
+            wpmChars += wpmIns.length
+          }
         }
       }
     }

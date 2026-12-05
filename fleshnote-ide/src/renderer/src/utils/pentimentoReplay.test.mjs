@@ -7,6 +7,10 @@ import {
   buildTransitionWpmKeys,
   formatReplaySnapshotLabel,
   applyKamikazeReplay,
+  applyPasteReplay,
+  deriveSrcTallies,
+  replayParents,
+  resolveFrameSessionId,
 } from './pentimentoReplay.js'
 
 test('card_cd96a5bed68f: WPM cadence aligns after lists and <br> line breaks', () => {
@@ -125,4 +129,55 @@ test('applyKamikazeReplay Case C: human deletions in Kamikaze without machine op
   assert.equal(kamikazeDeletedWords, 0)
   assert.ok(steps[0].edits.every(e => e.type === 'del'))
   assert.equal(applyEdits(before, steps[0].edits), after)
+})
+
+test('replayParents does not jump past a newer manual pin on the same device and resolveFrameSessionId binds orphaned session', () => {
+  const sessions = [
+    { id: 's0', session_num: 1, device_id: 'dev1', session_hash: 'h0', previous_session_hash: null },
+    { id: 's1', session_num: 2, device_id: 'dev1', session_hash: 'h1', previous_session_hash: 'h0' },
+  ]
+  const frames = [
+    { session_id: 's0', device_id: 'dev1', kind: 'session', prose_hash: 'p0' },
+    { session_id: null, device_id: 'dev1', kind: 'manual', prose_hash: 'p1' },
+    { session_id: 's1', device_id: 'dev1', kind: 'session', prose_hash: 'p2' },
+  ]
+  const parents = replayParents(frames, sessions, 'dev1')
+  assert.deepEqual(parents, [-1, 0, 1])
+  assert.equal(resolveFrameSessionId(frames, parents, 1), 's0')
+  assert.equal(resolveFrameSessionId(frames, parents, 2), 's1')
+})
+
+test('deriveSrcTallies accumulates on mod instead of overwriting paste provenance', () => {
+  const simSteps = [
+    { type: 'set', paras: [''] },
+    { type: 'edit', kind: 'add', index: 1, edits: [], _tally: { h: 0, p: 200, m: 0 } },
+    { type: 'edit', kind: 'mod', index: 1, edits: [], _tally: { h: 12, p: 0, m: 0 } },
+  ]
+  const tallies = deriveSrcTallies(simSteps, 2)
+  assert.deepEqual(tallies[1], { h: 12, p: 200, m: 0 })
+})
+
+test('applyPasteReplay converts multi-line paste to paste_banner + paste_ins and separates typed prefix line tally', () => {
+  const txSteps = [
+    { type: 'edit', kind: 'add', index: 1, edits: [..."i'll just do this:"].map((ch, pos) => ({ type: 'ins', pos, ch })), _tally: { h: 18, p: 80, m: 0 } },
+    { type: 'edit', kind: 'add', index: 2, edits: [], _tally: null },
+    { type: 'edit', kind: 'add', index: 3, edits: [...'Ethel looked into the closet,'].map((ch, pos) => ({ type: 'ins', pos, ch })), _tally: { h: 18, p: 80, m: 0 } },
+    { type: 'edit', kind: 'add', index: 4, edits: [...'into her traveling bag.'].map((ch, pos) => ({ type: 'ins', pos, ch })), _tally: { h: 18, p: 80, m: 0 } },
+  ]
+  const ops = [
+    { op_type: 'insert', source: 'human', text_content: "i'll just do this:" },
+    { op_type: 'paste', source: 'paste', text_content: 'Ethel looked into the closet,\ufffcinto her traveling bag.' },
+  ]
+  const { steps, pastedWords } = applyPasteReplay(txSteps, ops)
+  assert.equal(pastedWords, 9)
+  // Line 1 stays human typed chars (paste portion stripped from its tally)
+  assert.deepEqual(steps[0]._tally, { h: 18, p: 0, m: 0 })
+  assert.ok(steps[0].edits.every(e => e.type === 'ins'))
+  // Line 3 gets paste_banner + paste_ins and 100% paste tally
+  assert.equal(steps[2].edits[0].type, 'paste_banner')
+  assert.equal(steps[2].edits[1].type, 'paste_ins')
+  assert.deepEqual(steps[2]._tally, { h: 0, p: 29, m: 0 })
+  assert.equal(applyEdits('', steps[2].edits), 'Ethel looked into the closet,')
+  assert.equal(steps[3].edits[0].type, 'paste_ins')
+  assert.equal(applyEdits('', steps[3].edits), 'into her traveling bag.')
 })

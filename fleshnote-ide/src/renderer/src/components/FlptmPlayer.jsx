@@ -113,12 +113,14 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
   const [caretOffset, setCaretOffset] = useState(0)
   const [glowState, setGlowState] = useState(null)
   const [kamikazeFlash, setKamikazeFlash] = useState(false)
+  const [pasteFlash, setPasteFlash] = useState(false)
 
   const simTimerRef = useRef(null)
   const activeParaRef = useRef(null)
   const paperRef = useRef(null)
   const caretRef = useRef(null)
   const kamikazeFlashTimerRef = useRef(null)
+  const pasteFlashTimerRef = useRef(null)
   const { particles, spawnExplosion, clearParticles } = useKamikazeExplosion()
 
   const triggerKamikazeFlash = useCallback(() => {
@@ -130,9 +132,19 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     }, 520)
   }, [])
 
+  const triggerPasteFlash = useCallback(() => {
+    setPasteFlash(true)
+    if (pasteFlashTimerRef.current) clearTimeout(pasteFlashTimerRef.current)
+    pasteFlashTimerRef.current = setTimeout(() => {
+      setPasteFlash(false)
+      pasteFlashTimerRef.current = null
+    }, 480)
+  }, [])
+
   useEffect(() => {
     return () => {
       if (kamikazeFlashTimerRef.current) clearTimeout(kamikazeFlashTimerRef.current)
+      if (pasteFlashTimerRef.current) clearTimeout(pasteFlashTimerRef.current)
       clearParticles()
     }
   }, [clearParticles])
@@ -143,6 +155,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     setIsPlaying(false)
     clearParticles()
     setKamikazeFlash(false)
+    setPasteFlash(false)
     const { steps } = buildFlptmReplaySteps(payload, chapterIdx, t)
     setSimSteps(steps)
     setSimParas([])
@@ -205,6 +218,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     setCaretPara(null)
     setGlowState(null)
     setKamikazeFlash(false)
+    setPasteFlash(false)
     clearParticles()
   }, [clearParticles])
 
@@ -224,6 +238,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     setCaretOffset(0)
     setGlowState(null)
     setKamikazeFlash(false)
+    setPasteFlash(false)
     clearParticles()
 
     setTimeout(() => setIsPlaying(true), 100)
@@ -259,6 +274,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     if (simTimerRef.current) clearTimeout(simTimerRef.current)
     if (!isPlaying || !simSteps || simSteps.length === 0 || currentStepIndex >= simSteps.length) {
       setKamikazeFlash(false)
+      setPasteFlash(false)
       if (currentStepIndex >= simSteps.length && simSteps.length > 0) {
         setIsPlaying(false)
       }
@@ -342,7 +358,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
           setSimParas(prev => { const next = [...prev]; next.splice(step.index, 1); return next })
         }
         if (step.deletedWords) setSimDeleted(prev => prev + step.deletedWords)
-        if (eventStep?.kamikazeBanner) {
+        if (eventStep?.kamikazeBanner || eventStep?.pasteBanner) {
           setEventText('')
           setEventStep(null)
         }
@@ -354,6 +370,40 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     }
 
     const e = edits[k]
+    if (e.type === 'paste_banner') {
+      const delay = Math.max(120, (e.delay ?? 550) / speedMultiplier)
+      triggerPasteFlash()
+      setEventText(t('pentimento.pastedWords', 'Pasted · {{n}} words', { n: e.wordCount || 0 }))
+      setEventStep({ pasteBanner: true })
+      simTimerRef.current = setTimeout(() => {
+        setCurrentOpCharIndex(prev => prev + 1)
+      }, delay)
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
+    }
+
+    if (e.type === 'paste_ins') {
+      const delay = Math.max(6, (e.delay ?? 30) / speedMultiplier)
+      simTimerRef.current = setTimeout(() => {
+        triggerPasteFlash()
+        setSimParas(prev => {
+          const next = [...prev]
+          let cur
+          if (step.kind === 'add' && k === 0) { next.splice(step.index, 0, ''); cur = '' }
+          else if (step.kind === 'add' && prev[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
+          else cur = next[step.index] || ''
+          next[step.index] = cur.slice(0, e.pos) + e.text + cur.slice(e.pos)
+          return next
+        })
+        setCaretPara(step.index)
+        setCaretOffset(e.pos + (e.text || '').length)
+        setCurrentOpCharIndex(prev => prev + 1)
+      }, delay)
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
+    }
     if (e.type === 'kamikaze_warn') {
       const delay = Math.max(80, (e.delay ?? 420) / speedMultiplier)
       const nextEdit = edits[k + 1]
@@ -425,15 +475,18 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     return () => {
       if (simTimerRef.current) clearTimeout(simTimerRef.current)
     }
-  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, eventStep, t])
+  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, triggerPasteFlash, eventStep, t])
 
   const deviceMarks = useMemo(() => {
     if (!simSteps || !simSteps.length) return []
     return simSteps.map((st, index) => ({ st, index }))
-      .filter(({ st }) => st.type === 'session' && (st.deviceChanged || st.branch || st.merge || st.restore || st.findReplace || st.focus))
+      .filter(({ st }) => st.type === 'session' && (st.deviceChanged || st.branch || st.merge || st.restore || st.findReplace || st.focus || st.pastedWords > 0))
       .map(({ st, index }) => {
         const focusDesc = st.focus
           ? `${st.focus.modeLabel} (${st.focus.categoryLabel})${st.focus.goal ? ` · ${st.focus.goal}w` : ''}`
+          : null
+        const pasteDesc = st.pastedWords > 0
+          ? t('pentimento.pastedWords', 'Pasted · {{n}} words', { n: st.pastedWords })
           : null
         return {
           index,
@@ -447,11 +500,13 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
                 ? 'var(--accent-purple)'
                 : st.focus
                   ? st.focus.theme.tick
-                  : deviceColor(st.deviceId),
-          title: [st.device?.name, st.label, st.notice, focusDesc].filter(Boolean).join(' · '),
+                  : st.pastedWords > 0
+                    ? 'var(--accent-blue, #4ea1d3)'
+                    : deviceColor(st.deviceId),
+          title: [st.device?.name, st.label, st.notice, focusDesc, pasteDesc].filter(Boolean).join(' · '),
         }
       })
-  }, [simSteps])
+  }, [simSteps, t])
 
   const hasFocusMarks = useMemo(() => deviceMarks.some(m => m.isFocus), [deviceMarks])
   const progressPercent = simSteps.length ? (currentStepIndex / simSteps.length) * 100 : 0
@@ -494,7 +549,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     if (eventStep?.restore) {
       return { background: 'rgba(217, 151, 63, 0.16)', border: '1px solid rgba(217, 151, 63, 0.45)', color: '#ebc078' }
     }
-    if (eventStep?.findReplace) {
+    if (eventStep?.findReplace || eventStep?.pasteBanner) {
       return { background: 'rgba(78, 161, 211, 0.16)', border: '1px solid rgba(78, 161, 211, 0.48)', color: '#8ad0f7' }
     }
     if (eventStep?.focus?.theme) {
@@ -647,10 +702,16 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
             flex: 1,
             overflowY: 'auto',
             background: activeFocusTheme ? activeFocusTheme.paperBg : 'var(--bg-surface)',
-            border: `1px solid ${kamikazeFlash ? 'rgba(255, 68, 68, 0.75)' : (activeFocusTheme ? activeFocusTheme.paperBorder : 'var(--border-subtle)')}`,
+            border: `1px solid ${kamikazeFlash
+              ? 'rgba(255, 68, 68, 0.75)'
+              : pasteFlash
+                ? 'rgba(78, 161, 211, 0.72)'
+                : (activeFocusTheme ? activeFocusTheme.paperBorder : 'var(--border-subtle)')}`,
             boxShadow: kamikazeFlash
               ? 'inset 0 0 110px rgba(255, 40, 40, 0.35)'
-              : (activeFocusTheme ? activeFocusTheme.paperGlow : 'none'),
+              : pasteFlash
+                ? 'inset 0 0 90px rgba(78, 161, 211, 0.25)'
+                : (activeFocusTheme ? activeFocusTheme.paperGlow : 'none'),
             transition: 'background 0.55s ease, border-color 0.25s ease, box-shadow 0.25s ease',
             borderRadius: 4,
             padding: 24,

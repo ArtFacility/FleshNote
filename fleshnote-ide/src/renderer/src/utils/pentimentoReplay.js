@@ -96,7 +96,7 @@ export function replayParents(frames, sessions, currentDevice) {
   const byHash = new Map()
   for (const s of sessions || []) if (s.session_hash) byHash.set(s.session_hash, s)
   const latestBefore = (i, pred) => {
-    for (let j = i - 1; j >= 0; j--) if (pred(frames[j])) return j
+    for (let j = i - 1; j >= 0; j--) if (pred(frames[j], j)) return j
     return -1
   }
   return frames.map((f, i) => {
@@ -116,23 +116,48 @@ export function replayParents(frames, sessions, currentDevice) {
         const parent = byHash.get(s.previous_session_hash)
         if (!parent) break
         const k = latestBefore(i, g => g.session_id === parent.id)
-        if (k >= 0) return k
+        if (k >= 0) {
+          // Do not jump backwards past a newer manual pin / safety snapshot on this same device
+          if (dev) {
+            const newerSameDev = latestBefore(i, (g, idx) => idx > k && (g.isLive ? currentDevice : g.device_id) === dev)
+            if (newerSameDev > k) return newerSameDev
+          }
+          return k
+        }
         s = parent
       }
     }
     if (dev) {
-      const j = latestBefore(i, g => g.device_id === dev)
+      const j = latestBefore(i, g => (g.isLive ? currentDevice : g.device_id) === dev)
       if (j >= 0) return j
     }
     return i - 1
   })
 }
 
-// Apply a full inlineChange edit list (including Kamikaze bursts) to a string.
+// For legacy DBs where a session's closing snapshot was deduped against a manual pin
+// taken right before session_end, attribute that manual pin to the orphaned session.
+export function resolveFrameSessionId(frames, parents, i) {
+  const f = frames?.[i]
+  if (!f) return null
+  if (f.session_id) return f.session_id
+  if (f.kind !== 'manual' || f.isMerge || f.isRestore || f.isFindReplace) return null
+  const p = parents?.[i] ?? -1
+  if (p < 0) return null
+  const parentSid = frames[p]?.session_id
+  if (!parentSid) return null
+  for (let j = p + 1; j < frames.length; j++) {
+    if (frames[j]?.session_id === parentSid) return null
+  }
+  return parentSid
+}
+
+// Apply a full inlineChange edit list (including Kamikaze & Paste bursts) to a string.
 export function applyEdits(str, edits) {
   let s = str
   for (const e of edits) {
     if (e.type === 'ins') s = s.slice(0, e.pos) + e.ch + s.slice(e.pos)
+    else if (e.type === 'paste_ins') s = s.slice(0, e.pos) + e.text + s.slice(e.pos)
     else if (e.type === 'del') s = s.slice(0, e.pos) + s.slice(e.pos + 1)
     else if (e.type === 'kamikaze_del') s = s.slice(0, e.pos) + s.slice(e.pos + e.length)
   }
@@ -212,6 +237,9 @@ export function insCharFinalPositions(before, edits) {
     if (e.type === 'del') { if (e.pos >= 0 && e.pos < live.length) live.splice(e.pos, 1) }
     else if (e.type === 'kamikaze_del') {
       if (e.pos >= 0 && e.pos < live.length) live.splice(e.pos, e.length)
+    } else if (e.type === 'paste_ins') {
+      let p = e.pos
+      for (const ch of (e.text || '')) live.splice(p++, 0, { ch })
     } else if (e.type === 'ins') {
       const o = e._transient ? { ch: e.ch } : { slot: marked.length }
       if (!e._transient) marked.push(o)
@@ -281,7 +309,20 @@ export function deriveSrcTallies(simSteps, currentStepIndex) {
         shiftFrom(st.index, -1)
       } else {
         if (st.kind === 'add') shiftFrom(st.index, 1)
-        if (st._tally || st.kind === 'add') map[st.index] = st._tally || null
+        if (st._tally) {
+          if (st.kind === 'mod' && map[st.index]) {
+            const cur = map[st.index]
+            map[st.index] = {
+              h: (cur.h || 0) + (st._tally.h || 0),
+              p: (cur.p || 0) + (st._tally.p || 0),
+              m: (cur.m || 0) + (st._tally.m || 0),
+            }
+          } else {
+            map[st.index] = { h: st._tally.h || 0, p: st._tally.p || 0, m: st._tally.m || 0 }
+          }
+        } else if (st.kind === 'add') {
+          map[st.index] = null
+        }
       }
     }
   }
@@ -479,4 +520,172 @@ export function applyKamikazeReplay(txSteps, sessionOps, currentParas, targetLin
   }
 
   return { steps, kamikazeDeletedWords }
+}
+
+function normPasteStr(s) {
+  return (s || '').replace(/\r\n/g, '\n').replace(/\uFFFC/g, '\n').replace(/\u00a0/g, ' ')
+}
+
+function expandLineRanges(ranges) {
+  if (!Array.isArray(ranges) || !ranges.length) return null
+  const set = new Set()
+  for (const r of ranges) {
+    if (Array.isArray(r)) {
+      const a = r[0] | 0
+      const b = (r[1] ?? a) | 0
+      for (let idx = a; idx <= b; idx++) set.add(idx)
+    } else if (typeof r === 'number') {
+      set.add(r | 0)
+    }
+  }
+  return set.size ? set : null
+}
+
+// Convert pasted lines/spans into instant `paste_ins` bursts with a `paste_banner`
+// and accurate per-line provenance tallies so large pastes aren't replayed keystroke-by-keystroke.
+export function applyPasteReplay(txSteps, sessionOps = [], pastedLineRanges = null) {
+  const pastedLineSet = expandLineRanges(pastedLineRanges)
+  const pasteOps = (sessionOps || []).filter(
+    o => (o.op_type === 'paste' || o.source === 'paste') && (o.text_content || '').trim()
+  )
+  if (!pasteOps.length && !pastedLineSet) {
+    return { steps: txSteps, pastedWords: 0 }
+  }
+
+  const exactPasteLines = new Set()
+  const pastePieces = []
+  for (const o of pasteOps) {
+    const norm = normPasteStr(o.text_content)
+    for (const ln of norm.split('\n')) {
+      const t = ln.trim()
+      if (t) {
+        exactPasteLines.add(t)
+        if (t.length >= 16) pastePieces.push(t)
+      }
+    }
+  }
+
+  // Avoid misclassifying short typed lines as paste if a human insert op also emitted them
+  const humanInsertLines = new Set()
+  for (const o of (sessionOps || [])) {
+    if (o.op_type === 'insert' && o.source !== 'paste') {
+      const t = normPasteStr(o.text_content).trim()
+      if (t) humanInsertLines.add(t)
+    }
+  }
+
+  const steps = txSteps.map(st => ({ ...st, edits: [...(st.edits || [])] }))
+  let totalPastedWords = 0
+  let firstPasteStep = null
+  let firstPasteEditIdx = -1
+
+  for (const st of steps) {
+    if (st.type !== 'edit' || (st.kind !== 'add' && st.kind !== 'mod') || !st.edits.length) continue
+    const lineForcedPaste = pastedLineSet ? pastedLineSet.has(st.index) : false
+
+    const nextEdits = []
+    let typedChars = 0
+    let pastedChars = 0
+    let i = 0
+    while (i < st.edits.length) {
+      const ed = st.edits[i]
+      if (ed.type !== 'ins' || ed._transient) {
+        nextEdits.push(ed)
+        i++
+        continue
+      }
+      // Collect contiguous non-transient `ins` run
+      const run = []
+      while (i < st.edits.length && st.edits[i].type === 'ins' && !st.edits[i]._transient) {
+        run.push(st.edits[i++])
+      }
+      const runText = run.map(r => r.ch).join('')
+      const normRun = normPasteStr(runText).trim()
+
+      if (lineForcedPaste && normRun.length > 0) {
+        const wc = countWords(runText)
+        totalPastedWords += wc
+        pastedChars += runText.length
+        if (!firstPasteStep) {
+          firstPasteStep = st
+          firstPasteEditIdx = nextEdits.length
+        }
+        nextEdits.push({ type: 'paste_ins', pos: run[0].pos, text: runText, wordCount: wc, delay: 30 })
+        continue
+      }
+
+      const isWholePaste = normRun.length > 0 && (
+        (exactPasteLines.has(normRun) && (normRun.length >= 16 || !humanInsertLines.has(normRun))) ||
+        (normRun.length >= 24 && pastePieces.some(p => p.includes(normRun))) ||
+        (normRun.length >= 14 && !humanInsertLines.has(normRun) && pastePieces.some(
+          p => p.startsWith(normRun.slice(0, 14)) || p.endsWith(normRun.slice(-14))
+        ))
+      )
+      if (isWholePaste) {
+        const wc = countWords(runText)
+        totalPastedWords += wc
+        pastedChars += runText.length
+        if (!firstPasteStep) {
+          firstPasteStep = st
+          firstPasteEditIdx = nextEdits.length
+        }
+        nextEdits.push({ type: 'paste_ins', pos: run[0].pos, text: runText, wordCount: wc, delay: 30 })
+        continue
+      }
+
+      // Check inline pasted substring inside a single run (e.g. typed prefix + pasted block)
+      let matchedSlice = null
+      if (normRun.length >= 24) {
+        for (const piece of pastePieces) {
+          const hit = runText.indexOf(piece)
+          if (hit >= 0) {
+            matchedSlice = { start: hit, end: hit + piece.length }
+            break
+          }
+        }
+      }
+      if (matchedSlice) {
+        const { start, end } = matchedSlice
+        for (let k = 0; k < start; k++) {
+          nextEdits.push(run[k])
+          typedChars++
+        }
+        const sliceText = runText.slice(start, end)
+        const wc = countWords(sliceText)
+        totalPastedWords += wc
+        pastedChars += sliceText.length
+        if (!firstPasteStep) {
+          firstPasteStep = st
+          firstPasteEditIdx = nextEdits.length
+        }
+        nextEdits.push({ type: 'paste_ins', pos: run[start].pos, text: sliceText, wordCount: wc, delay: 30 })
+        for (let k = end; k < run.length; k++) {
+          nextEdits.push(run[k])
+          typedChars++
+        }
+      } else {
+        nextEdits.push(...run)
+        typedChars += runText.length
+      }
+    }
+
+    st.edits = nextEdits
+    if (pastedChars > 0) {
+      const mChars = st._tally?.m || 0
+      st._tally = { h: typedChars, p: pastedChars, m: mChars }
+    } else if (typedChars > 0 && (pasteOps.length > 0 || Boolean(pastedLineSet)) && st._tally && st._tally.p > 0) {
+      // Typed line sharing a block index with a paste shouldn't inherit the block's paste tally
+      st._tally = { h: typedChars, p: 0, m: st._tally.m || 0 }
+    }
+  }
+
+  if (firstPasteStep && totalPastedWords > 0) {
+    firstPasteStep.edits.splice(firstPasteEditIdx, 0, {
+      type: 'paste_banner',
+      wordCount: totalPastedWords,
+      delay: 550,
+    })
+  }
+
+  return { steps, pastedWords: totalPastedWords }
 }

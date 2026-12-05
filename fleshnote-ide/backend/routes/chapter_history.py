@@ -139,6 +139,7 @@ def _create_snapshot(cursor, project_path: str, chapter_id: str, kind: str,
     if kind == "session" and not force_snapshot:
         cursor.execute(
             "SELECT prose_hash FROM chapter_snapshots WHERE chapter_id=? AND device_id=? "
+            "AND kind NOT IN ('manual', 'pre_restore', 'pre_replace', 'pre_link') "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (chapter_id, sync_core.DEVICE_ID))
         last = cursor.fetchone()
         if last and last["prose_hash"] == prose_hash:
