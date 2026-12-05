@@ -18,6 +18,148 @@ export function cleanProse(md) {
     .trim()
 }
 
+const BLOCK_CONTAINER_TAGS = new Set([
+  'p', 'div', 'ul', 'ol', 'li', 'blockquote', 'pre',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table',
+])
+const VOID_TOP_BLOCK_TAGS = new Set(['hr'])
+const NEWLINE_CLOSE_TAGS = new Set([
+  'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
+])
+
+// Same readable-prose extraction as cleanProse(md), plus per-line mappings back to
+// ProseMirror top-level block indices (matching pentimentoRecorder.js) and within-block
+// word offsets. Keeps the invariant: cleanProseWithBlocks(md).lines.join('\n') === cleanProse(md).
+export function cleanProseWithBlocks(md) {
+  if (!md) return { text: '', lines: [''], lineToBlock: [0], lineWordBase: [0] }
+
+  const hasBlockBreaks = /<p>|<div|<li|<h[1-6]|<blockquote/i.test(md)
+  const hasAnyBlockStructure = hasBlockBreaks || /<(p|div|li|ul|ol|h[1-6]|blockquote|pre|hr)\b/i.test(md)
+  if (!hasAnyBlockStructure) {
+    const text = cleanProse(md)
+    const lines = text.split('\n')
+    return {
+      text,
+      lines,
+      lineToBlock: lines.map((_, i) => i),
+      lineWordBase: lines.map(() => 0),
+    }
+  }
+
+  const chars = []
+  const charBlocks = []
+  let depth = 0
+  let currentBlock = -1
+
+  const pushText = (s, block) => {
+    const cleaned = s
+      .replace(/\{\{[a-z_]+:[^|}]+\|([^}]*)\}\}/gi, '$1')
+      .replace(/\r\n/g, '\n')
+    for (let i = 0; i < cleaned.length; i++) {
+      chars.push(cleaned[i])
+      charBlocks.push(block)
+    }
+  }
+
+  const tagRe = /<([^>]+)>/g
+  let lastIdx = 0
+  let match
+  while ((match = tagRe.exec(md)) !== null) {
+    if (match.index > lastIdx) {
+      pushText(md.slice(lastIdx, match.index), Math.max(0, currentBlock))
+    }
+    lastIdx = match.index + match[0].length
+
+    const raw = match[1].trim()
+    const tagMatch = /^(\/?)([a-z][a-z0-9]*)(?:\s[\s\S]*?)?(\/?)$/i.exec(raw)
+    if (!tagMatch) continue
+    const isClose = tagMatch[1] === '/'
+    const tag = tagMatch[2].toLowerCase()
+    const isSelfClose = tagMatch[3] === '/'
+
+    if (!isClose && VOID_TOP_BLOCK_TAGS.has(tag)) {
+      if (depth === 0) currentBlock++
+    } else if (BLOCK_CONTAINER_TAGS.has(tag) && !isSelfClose) {
+      if (!isClose) {
+        if (depth === 0) currentBlock++
+        depth++
+      } else {
+        depth = Math.max(0, depth - 1)
+        if (hasBlockBreaks && NEWLINE_CLOSE_TAGS.has(tag)) {
+          chars.push('\n')
+          charBlocks.push(Math.max(0, currentBlock))
+        }
+      }
+    } else if (hasBlockBreaks && tag === 'br' && !isClose) {
+      chars.push('\n')
+      charBlocks.push(Math.max(0, currentBlock))
+    } else if (isClose && hasBlockBreaks && NEWLINE_CLOSE_TAGS.has(tag)) {
+      chars.push('\n')
+      charBlocks.push(Math.max(0, currentBlock))
+    }
+  }
+  if (lastIdx < md.length) {
+    pushText(md.slice(lastIdx), Math.max(0, currentBlock))
+  }
+
+  // Apply the exact same trailing-space-before-newline removal as cleanProse: /[ \t]+\n/g -> '\n'
+  const compactChars = []
+  const compactBlocks = []
+  for (let i = 0; i < chars.length; i++) {
+    if ((chars[i] === ' ' || chars[i] === '\t')) {
+      let j = i + 1
+      while (j < chars.length && (chars[j] === ' ' || chars[j] === '\t')) j++
+      if (j < chars.length && chars[j] === '\n') {
+        i = j - 1
+        continue
+      }
+    }
+    compactChars.push(chars[i])
+    compactBlocks.push(charBlocks[i])
+  }
+
+  // Apply exact .trim() equivalence
+  let start = 0
+  let end = compactChars.length - 1
+  while (start <= end && /\s/.test(compactChars[start])) start++
+  while (end >= start && /\s/.test(compactChars[end])) end--
+
+  if (start > end) {
+    return { text: '', lines: [''], lineToBlock: [0], lineWordBase: [0] }
+  }
+
+  const trimmedChars = compactChars.slice(start, end + 1)
+  const trimmedBlocks = compactBlocks.slice(start, end + 1)
+  const text = trimmedChars.join('')
+
+  const lines = []
+  const lineToBlock = []
+  let lineStart = 0
+  for (let i = 0; i <= trimmedChars.length; i++) {
+    if (i === trimmedChars.length || trimmedChars[i] === '\n') {
+      lines.push(trimmedChars.slice(lineStart, i).join(''))
+      // Non-empty line uses its first char's block; empty line uses its newline's block.
+      const blkIdx = lineStart < i
+        ? trimmedBlocks[lineStart]
+        : (i < trimmedBlocks.length ? trimmedBlocks[i] : (lineToBlock[lineToBlock.length - 1] ?? 0))
+      lineToBlock.push(blkIdx)
+      lineStart = i + 1
+    }
+  }
+
+  const lineWordBase = []
+  const blockWords = new Map()
+  for (let i = 0; i < lines.length; i++) {
+    const blk = lineToBlock[i]
+    const prev = blockWords.get(blk) || 0
+    lineWordBase.push(prev)
+    const count = (lines[i].match(/\S+/g) || []).length
+    blockWords.set(blk, prev + count)
+  }
+
+  return { text, lines, lineToBlock, lineWordBase }
+}
+
 // Minimal LCS line diff → [{ type: 'same'|'add'|'del', text }].
 // 'del' = only in aText (left/mine), 'add' = only in bText (right/theirs).
 export function diffLines(aText, bText) {
@@ -202,7 +344,9 @@ export function inlineChange(before, after) {
     if (seg.type === 'keep') pos += seg.text.length
     else if (seg.type === 'del') {
       removedText += seg.text
-      for (let k = 0; k < seg.text.length; k++) edits.push({ type: 'del', pos })
+      for (let k = seg.text.length - 1; k >= 0; k--) {
+        edits.push({ type: 'del', pos: pos + k, ch: seg.text[k] })
+      }
     } else {
       addedText += seg.text
       for (let k = 0; k < seg.text.length; k++) { edits.push({ type: 'ins', pos, ch: seg.text[k] }); pos++ }

@@ -1,0 +1,404 @@
+import { cleanProseWithBlocks, inlineChange } from './proseDiff.js'
+
+const NBSP = / /g
+const countWords = (s) => { const t = (s || '').trim(); return t ? t.split(/\s+/).filter(Boolean).length : 0 }
+
+// Which earlier frame each replay frame was written from. Devices write in parallel,
+// so the chronologically previous frame is often another device's copy: diffing
+// against it would show one device "deleting" the other's work. Frames are oldest
+// first: { session_id, device_id, prose_hash, isLive }. Returns one index per frame
+// (-1 for the first). In order of preference:
+//   1. an earlier frame of ANOTHER device with exactly this text (a sync brought it in)
+//   2. the session's own start frame
+//   3. the latest frame of the session its chain continues from (previous_session_hash)
+//   4. the device's own previous frame (the live text belongs to this device)
+//   5. the previous frame
+export function replayParents(frames, sessions, currentDevice) {
+  const byId = new Map((sessions || []).map(s => [s.id, s]))
+  const byHash = new Map()
+  for (const s of sessions || []) if (s.session_hash) byHash.set(s.session_hash, s)
+  const latestBefore = (i, pred) => {
+    for (let j = i - 1; j >= 0; j--) if (pred(frames[j])) return j
+    return -1
+  }
+  return frames.map((f, i) => {
+    if (i === 0) return -1
+    const dev = f.isLive ? currentDevice : f.device_id
+    if (f.prose_hash) {
+      const j = latestBefore(i, g => g.prose_hash === f.prose_hash && g.device_id && g.device_id !== dev)
+      if (j >= 0) return j
+    }
+    if (f.session_id) {
+      const j = latestBefore(i, g => g.session_id === f.session_id)
+      if (j >= 0) return j
+      let s = byId.get(f.session_id)
+      const seen = new Set()
+      while (s && s.previous_session_hash && !seen.has(s.id)) {
+        seen.add(s.id)
+        const parent = byHash.get(s.previous_session_hash)
+        if (!parent) break
+        const k = latestBefore(i, g => g.session_id === parent.id)
+        if (k >= 0) return k
+        s = parent
+      }
+    }
+    if (dev) {
+      const j = latestBefore(i, g => g.device_id === dev)
+      if (j >= 0) return j
+    }
+    return i - 1
+  })
+}
+
+// Apply a full inlineChange edit list (including Kamikaze bursts) to a string.
+export function applyEdits(str, edits) {
+  let s = str
+  for (const e of edits) {
+    if (e.type === 'ins') s = s.slice(0, e.pos) + e.ch + s.slice(e.pos)
+    else if (e.type === 'del') s = s.slice(0, e.pos) + s.slice(e.pos + 1)
+    else if (e.type === 'kamikaze_del') s = s.slice(0, e.pos) + s.slice(e.pos + e.length)
+  }
+  return s
+}
+
+// Turn a writing session's captured ops into a per-inserted-char delay stream (ms),
+// so a matched edit is typed with the writer's real cadence/pauses. Returns null
+// when the ops don't reasonably match the text added in this transition — the
+// caller then falls back to synthetic pacing (content is snapshot-driven either way).
+export function buildCadence(ops, insCount, addedText) {
+  if (!ops || !ops.length || !insCount) return null
+  const stream = []
+  let opsText = ''
+  for (const o of ops) {
+    if (o.op_type !== 'insert' && o.op_type !== 'paste') continue
+    const txt = (o.text_content || '').replace(NBSP, '')
+    if (!txt.length) continue
+    opsText += txt
+    const per = Math.max(6, Math.min(180, Math.round((o.duration_ms || 0) / txt.length)))
+    for (let k = 0; k < txt.length; k++) stream.push(per)
+  }
+  if (!stream.length) return null
+  const A = addedText.replace(/\s+/g, '').length
+  const O = opsText.replace(/\s+/g, '').length
+  if (A > 0) { const r = O / A; if (r < 0.5 || r > 2) return null }
+  const out = new Array(insCount)
+  for (let i = 0; i < insCount; i++) out[i] = i < stream.length ? stream[i] : 40
+  return out
+}
+
+// Per-word typing-speed pacing from a session's `wpm_trace` — [para, wordOffset, wpm]
+// triples recorded by the editor (offsets computed live at typing time, so mid-session
+// deletions self-correct). Each inserted char is matched to its (block, word) in
+// the end-state text; chars with no sample (or past the trace) play at a default
+// 40 WPM. Returns null when the trace clearly doesn't belong to this transition.
+const clampWpm = (w) => Math.max(10, Math.min(300, Math.round(w) || 40))
+export function buildWpmCadence(trace, insKeys, insCount) {
+  if (!trace || !trace.length || !insCount || !insKeys || insKeys.length !== insCount) return null
+  const byKey = new Map()
+  for (const t of trace) {
+    if (!Array.isArray(t) || t.length < 3) return null
+    byKey.set(`${t[0]}:${t[1]}`, clampWpm(t[2])) // later samples (retypes) win
+  }
+  let matched = 0
+  const out = new Array(insCount)
+  for (let i = 0; i < insCount; i++) {
+    const w = byKey.get(insKeys[i])
+    if (w != null) { out[i] = 12000 / w; matched++ }
+    else out[i] = 300 // 40 WPM default
+  }
+  if (matched / insCount < 0.15) return null
+  return out
+}
+
+// Word index (whitespace-token ordinal) of every char position in a paragraph.
+export function wordIndexArray(text) {
+  const out = new Array(text.length)
+  let w = -1
+  let inWord = false
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i])) { inWord = false; out[i] = Math.max(0, w) }
+    else {
+      if (!inWord) { w++; inWord = true }
+      out[i] = w
+    }
+  }
+  return out
+}
+
+// Final index (in the end-state paragraph) of each non-transient ins char, in edit order.
+export function insCharFinalPositions(before, edits) {
+  const live = []
+  for (const ch of (before || '')) live.push({ ch })
+  const marked = []
+  for (const e of edits) {
+    if (e.type === 'del') { if (e.pos >= 0 && e.pos < live.length) live.splice(e.pos, 1) }
+    else if (e.type === 'kamikaze_del') {
+      if (e.pos >= 0 && e.pos < live.length) live.splice(e.pos, e.length)
+    } else if (e.type === 'ins') {
+      const o = e._transient ? { ch: e.ch } : { slot: marked.length }
+      if (!e._transient) marked.push(o)
+      live.splice(e.pos, 0, o)
+    }
+  }
+  const out = new Array(marked.length).fill(0)
+  let idx = 0
+  for (const o of live) { if (o.slot !== undefined) out[o.slot] = idx; idx++ }
+  return out
+}
+
+// Build WPM lookup keys using block indices & within-block word offsets so chapters
+// containing lists or <br> stay aligned with pentimentoRecorder's block-based wpm_trace.
+export function buildTransitionWpmKeys(targetHtml, txSteps, nextParas = null) {
+  const { lines, lineToBlock, lineWordBase } = cleanProseWithBlocks(targetHtml)
+  const paras = nextParas || lines
+  const insRefs = []
+  const insKeys = []
+  let addedAll = ''
+  const wordIdCache = new Map()
+  for (const st of txSteps) {
+    addedAll += (st._added || '')
+    const hasRealIns = (st.edits || []).some(e => e.type === 'ins' && !e._transient)
+    if (!hasRealIns) continue
+    let wordIds = wordIdCache.get(st.index)
+    if (!wordIds) {
+      wordIds = wordIndexArray(paras[st.index] || '')
+      wordIdCache.set(st.index, wordIds)
+    }
+    const finals = insCharFinalPositions(st._before || '', st.edits)
+    const blockIdx = lineToBlock[st.index] ?? st.index
+    const wordBase = lineWordBase[st.index] ?? 0
+    let k = 0
+    for (const e of st.edits) {
+      if (e.type !== 'ins' || e._transient) continue
+      insRefs.push(e)
+      const localWord = wordIds[finals[k++]] ?? 0
+      insKeys.push(`${blockIdx}:${wordBase + localWord}`)
+    }
+  }
+  return { insRefs, insKeys, addedAll }
+}
+
+// Provenance runes: walk the steps up to the current playback position,
+// maintaining each paragraph's source mix ({ h, p, m } char counts).
+export function deriveSrcTallies(simSteps, currentStepIndex) {
+  const map = {}
+  if (!simSteps) return map
+  const shiftFrom = (from, delta) => {
+    const shifted = {}
+    for (const k of Object.keys(map)) {
+      const n = parseInt(k, 10)
+      if (delta < 0 && n === from) continue
+      shifted[n >= from ? n + delta : n] = map[k]
+    }
+    for (const k of Object.keys(map)) delete map[k]
+    Object.assign(map, shifted)
+  }
+  const end = Math.min(currentStepIndex, simSteps.length - 1)
+  for (let i = 0; i <= end; i++) {
+    const st = simSteps[i]
+    if (st.type === 'set') {
+      for (const k of Object.keys(map)) delete map[k]
+    } else if (st.type === 'edit') {
+      if (st.kind === 'del') {
+        shiftFrom(st.index, -1)
+      } else {
+        if (st.kind === 'add') shiftFrom(st.index, 1)
+        if (st._tally || st.kind === 'add') map[st.index] = st._tally || null
+      }
+    }
+  }
+  return map
+}
+
+export function formatReplaySnapshotLabel(snap, ordinal, isStart, t) {
+  const tr = (key, fallback, vars) => {
+    if (typeof t === 'function') return t(key, fallback, vars)
+    if (!vars) return fallback
+    return fallback.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? ''))
+  }
+  if (snap?.isLive && !snap?.session_id) return tr('pentimento.finalState', 'Final state')
+  if (snap?.isMerge) return tr('pentimento.mergeStep', 'Copies merged')
+  if (snap?.kind === 'pre_restore') return tr('history.beforeRestore', 'Before restore')
+  if (snap?.kind === 'pre_replace') return tr('history.beforeReplace', 'Before find & replace')
+  if (snap?.kind === 'pre_link') return tr('history.beforeLinking', 'Before names were linked')
+  if (snap?.kind === 'manual') {
+    const base = tr('history.pinned', 'Pinned')
+    return snap.label ? `${base} · ${snap.label}` : base
+  }
+  if (snap?.kind === 'sync') return tr('history.fromSync', 'From another device')
+  const n = typeof snap?.session_num === 'number' ? snap.session_num : ordinal
+  return isStart
+    ? tr('pentimento.sessionStart', 'Session {{n}} — start', { n })
+    : tr('history.session', 'Session {{n}}', { n })
+}
+
+// Partition a contiguous deleted span into word-sized right-to-left Kamikaze explosions.
+// Returns the replacement edits (always yielding the identical post-delete string).
+function splitDeletedSpanToKamikaze(spanStart, spanText) {
+  const words = []
+  const re = /\S+/g
+  let m
+  while ((m = re.exec(spanText)) !== null) {
+    words.push({ start: m.index, word: m[0] })
+  }
+  if (!words.length) {
+    const out = []
+    for (let k = spanText.length - 1; k >= 0; k--) {
+      out.push({ type: 'del', pos: spanStart + k, ch: spanText[k] })
+    }
+    return out
+  }
+  const chunks = words.map((w, i) => ({
+    start: i === 0 ? 0 : w.start,
+    end: i === words.length - 1 ? spanText.length : words[i + 1].start,
+    word: w.word,
+  }))
+  const out = []
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    const c = chunks[i]
+    out.push({
+      type: 'kamikaze_del',
+      pos: spanStart + c.start,
+      length: c.end - c.start,
+      word: c.word,
+      delay: 320,
+    })
+  }
+  return out
+}
+
+// Convert a contiguous run of single-char `del` edits (with descending pos) into
+// spanStart + spanText. Returns null if edits aren't a simple contiguous run.
+function extractContiguousDelRun(runDels) {
+  if (!runDels.length) return null
+  const ordered = [...runDels].sort((a, b) => a.pos - b.pos)
+  const start = ordered[0].pos
+  for (let i = 1; i < ordered.length; i++) {
+    if (ordered[i].pos !== ordered[i - 1].pos + 1) return null
+  }
+  if (ordered.some(d => typeof d.ch !== 'string' || d.ch.length !== 1)) return null
+  return { start, text: ordered.map(d => d.ch).join('') }
+}
+
+const MAX_TRANSIENT_WORDS_PER_PARA = 25
+
+// Transform a Kamikaze session's replay steps so machine-triggered deletions play with
+// the Kamikaze explosion effect — both when net text was removed (Case A) and when the
+// author retyped past mid-session Kamikaze wipes (Case B). Always preserves end-state text.
+export function applyKamikazeReplay(txSteps, sessionOps, currentParas, targetLineToBlock = []) {
+  const machineDels = (sessionOps || []).filter(
+    o => o.op_type === 'delete' && o.source === 'machine' && (o.text_content || '').trim()
+  )
+  if (!machineDels.length) {
+    return { steps: txSteps, kamikazeDeletedWords: 0 }
+  }
+
+  const kamikazeDeletedWords = countWords(machineDels.map(o => o.text_content).join(' '))
+  const hasHumanDels = (sessionOps || []).some(o => o.op_type === 'delete' && o.source !== 'machine')
+  const machineWords = new Set()
+  for (const o of machineDels) {
+    for (const w of (o.text_content || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []) {
+      machineWords.add(w)
+    }
+  }
+
+  const steps = txSteps.map(st => ({ ...st, edits: [...(st.edits || [])] }))
+  let convertedNetDels = false
+
+  // Case A: Convert net deletions in the snapshot diff into word-explosion bursts.
+  for (const st of steps) {
+    if (st.type !== 'edit' || (st.kind !== 'mod' && st.kind !== 'del') || !st.edits.length) continue
+    const nextEdits = []
+    let warnedInStep = false
+    let i = 0
+    while (i < st.edits.length) {
+      if (st.edits[i].type !== 'del') {
+        nextEdits.push(st.edits[i++])
+        continue
+      }
+      const run = []
+      while (i < st.edits.length && st.edits[i].type === 'del') {
+        run.push(st.edits[i++])
+      }
+      const span = extractContiguousDelRun(run)
+      const spanWords = span ? (span.text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []) : []
+      const matchesMachine = span && spanWords.length > 0 && (!hasHumanDels || spanWords.some(w => machineWords.has(w)))
+      if (matchesMachine) {
+        if (!warnedInStep) {
+          nextEdits.push({ type: 'kamikaze_warn', delay: 420 })
+          warnedInStep = true
+        }
+        nextEdits.push(...splitDeletedSpanToKamikaze(span.start, span.text))
+        convertedNetDels = true
+      } else {
+        nextEdits.push(...run)
+      }
+    }
+    st.edits = nextEdits
+  }
+
+  if (convertedNetDels) {
+    return { steps, kamikazeDeletedWords }
+  }
+
+  // Case B: Mid-session Kamikaze wipes (retyped past, or zero-net-change).
+  // Reconstruct end-state paragraphs after txSteps to place balanced transient bursts.
+  const endParas = [...(currentParas || [])]
+  for (const st of steps) {
+    if (st.type !== 'edit') continue
+    if (st.kind === 'add') endParas.splice(st.index, 0, applyEdits('', st.edits))
+    else if (st.kind === 'mod') endParas[st.index] = applyEdits(endParas[st.index] || '', st.edits)
+    else if (st.kind === 'del') endParas.splice(st.index, 1)
+  }
+
+  const blockToLastLine = new Map()
+  for (let li = 0; li < targetLineToBlock.length; li++) {
+    blockToLastLine.set(targetLineToBlock[li], li)
+  }
+  const maxLine = Math.max(0, endParas.length - 1)
+  const wordsByLine = new Map()
+  for (const o of machineDels) {
+    const rawBlock = o.para_index || 0
+    const mapped = blockToLastLine.has(rawBlock) ? blockToLastLine.get(rawBlock) : rawBlock
+    const lineIdx = Math.max(0, Math.min(maxLine, mapped))
+    const list = wordsByLine.get(lineIdx) || []
+    const tokens = (o.text_content || '').trim().split(/\s+/).filter(Boolean)
+    for (const tok of tokens) {
+      if (list.length < MAX_TRANSIENT_WORDS_PER_PARA) list.push(tok)
+    }
+    if (list.length) wordsByLine.set(lineIdx, list)
+  }
+
+  for (const [lineIdx, words] of wordsByLine) {
+    const endText = endParas[lineIdx] || ''
+    const prefix = endText.length > 0 && !/\s$/.test(endText) ? ' ' : ''
+    const burstText = prefix + words.join(' ')
+    const basePos = endText.length
+
+    const burstEdits = []
+    for (let k = 0; k < burstText.length; k++) {
+      burstEdits.push({ type: 'ins', pos: basePos + k, ch: burstText[k], _transient: true })
+    }
+    burstEdits.push({ type: 'kamikaze_warn', delay: 450 })
+    burstEdits.push(...splitDeletedSpanToKamikaze(basePos, burstText))
+
+    const existing = steps.find(st => st.type === 'edit' && (st.kind === 'mod' || st.kind === 'add') && st.index === lineIdx)
+    if (existing) {
+      existing.edits.push(...burstEdits)
+      existing.deletedWords = (existing.deletedWords || 0) + words.length
+    } else {
+      steps.push({
+        type: 'edit',
+        kind: 'mod',
+        index: lineIdx,
+        edits: burstEdits,
+        deletedWords: words.length,
+        _added: '',
+        _before: endText,
+        _tally: null,
+      })
+    }
+  }
+
+  return { steps, kamikazeDeletedWords }
+}

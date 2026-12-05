@@ -253,6 +253,41 @@ class PentimentoFocusTests(unittest.TestCase):
             "focus_completed": 1,
         })
 
+    def test_kamikaze_zero_net_change_keeps_closing_snapshot(self):
+        # Start and end on identical prose after Kamikaze ate the newly typed words.
+        s = pent.session_start(pent.SessionStart(
+            project_path=self.proj, chapter_id=self.cid,
+            focus_mode="kamikaze", focus_goal=100,
+        ))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s["session_id"],
+            chapter_id=self.cid,
+            ops=[
+                pent.Op(timestamp="2026-11-18T12:00:00Z", op_type="insert",
+                        para_index=0, char_offset=18, length=10, text_content=" doomed...", source="human"),
+                pent.Op(timestamp="2026-11-18T12:01:05Z", op_type="delete",
+                        para_index=0, char_offset=18, length=10, text_content=" doomed...", source="machine"),
+            ],
+        ))
+        end_res = pent.session_end(pent.SessionEnd(
+            project_path=self.proj, session_id=s["session_id"], focus_completed=False,
+        ))
+        self.assertIsNotNone(end_res["snapshot_id"])
+
+        hist = chapter_history.history_list(chapter_history.ChapterScoped(
+            project_path=self.proj, chapter_id=self.cid,
+        ))
+        sess_snaps = [sn for sn in hist["snapshots"] if sn["session_id"] == s["session_id"]]
+        self.assertEqual(len(sess_snaps), 2)
+
+        keys_path = os.path.join(self.root, "keys.json")
+        with open(keys_path, "w", encoding="utf-8") as f:
+            f.write('{"key_id": "test", "public_key": "00"}')
+        report = verify_pentimento.verify_project(self.proj, None, keys_path)
+        issues = [i for ch in report["chapters"].values() for i in ch["issues"] if "receipt" not in i]
+        self.assertEqual(issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()
