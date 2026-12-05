@@ -175,6 +175,7 @@ function deviceName(info, t) {
 export default function PentimentoTab({ projectPath, chapters, projectConfig, activeChapter }) {
   const { t } = useTranslation()
   const [showcase, setShowcase] = useState(false)
+  const [showFlptmExport, setShowFlptmExport] = useState(false)
   const chapterId = activeChapter?.id || null
 
   // Multi-device: a project cloned to (or synced with) another machine carries that
@@ -1321,11 +1322,15 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
               </button>
             </div>
 
-            <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 4, padding: 16 }}>
+            <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 4, padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <SectionLabel>{t('pentimento.simulation', 'Simulation')}</SectionLabel>
               <button onClick={startSimulation} disabled={!activeChapter || loading}
                 style={{ width: '100%', padding: '9px 12px', background: 'transparent', border: '1px solid var(--accent-amber)', color: 'var(--accent-amber)', borderRadius: 4, fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 600, letterSpacing: '.04em', cursor: (activeChapter && !loading) ? 'pointer' : 'not-allowed', opacity: (activeChapter && !loading) ? 1 : 0.5 }}>
                 {t('pentimento.simulate', 'Replay Writing')}
+              </button>
+              <button onClick={() => setShowFlptmExport(true)} disabled={!activeChapter && !S.sessions}
+                style={{ width: '100%', padding: '8px 12px', background: 'transparent', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)', borderRadius: 4, fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 600, letterSpacing: '.04em', cursor: (activeChapter || S.sessions) ? 'pointer' : 'not-allowed', opacity: (activeChapter || S.sessions) ? 1 : 0.5 }}>
+                {t('pentimento.exportFlptm', 'Export .flptm Replay')}
               </button>
             </div>
           </div>
@@ -1338,6 +1343,15 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         <ShowcaseModal onClose={() => setShowcase(false)}
           projectName={projectConfig?.project_name || 'FleshNote'}
           chapterTitle={activeChapter?.title || ''} paras={paras} summary={S} />
+      )}
+
+      {showFlptmExport && (
+        <ExportFlptmModal
+          onClose={() => setShowFlptmExport(false)}
+          projectPath={projectPath}
+          projectName={projectConfig?.project_name || 'FleshNote'}
+          activeChapter={activeChapter}
+        />
       )}
     </div>
   )
@@ -1496,6 +1510,205 @@ function CardStat({ n, l }) {
     <div>
       <div style={{ fontFamily: 'var(--font-mono)', fontSize: 30, color: '#d9973f' }}>{n}</div>
       <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', color: '#8b92a3', marginTop: 4 }}>{l}</div>
+    </div>
+  )
+}
+
+function fmtBytes(bytes) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) {
+  const { t } = useTranslation()
+  const [scope, setScope] = useState(activeChapter ? 'chapter' : 'book')
+  const [mode, setMode] = useState('replay')
+  const [exporting, setExporting] = useState(false)
+  const [statusMsg, setStatusMsg] = useState(null)
+
+  const modes = [
+    {
+      id: 'replay',
+      title: t('pentimento.flptmModeReplay', 'Compact Replay'),
+      desc: t('pentimento.flptmModeReplayDesc', 'Full writing history with WPM pacing, focus flags, and Kamikaze bursts in the smallest shareable file.'),
+    },
+    {
+      id: 'censored',
+      title: t('pentimento.flptmModeCensored', 'Censored Runes'),
+      desc: t('pentimento.flptmModeCensoredDesc', 'Replaces non-final drafts, cut scenes, and pin notes with Old Hungarian runes before export. Safe for public sharing.'),
+    },
+    {
+      id: 'verifiable',
+      title: t('pentimento.flptmModeVerifiable', 'Verifiable Full'),
+      desc: t('pentimento.flptmModeVerifiableDesc', 'Includes packed ops and TSA receipts so SHA-256 chains verify without your project database.'),
+    },
+  ]
+
+  const handleExport = useCallback(async () => {
+    if (!projectPath || exporting) return
+    setExporting(true)
+    setStatusMsg(null)
+    const slug = (s) => (s || 'fleshnote').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'fleshnote'
+    const baseName = scope === 'chapter' && activeChapter
+      ? `${slug(projectName)}_${slug(activeChapter.title)}_${mode}`
+      : `${slug(projectName)}_book_${mode}`
+    try {
+      const res = await window.api.pentimentoExportFlptm({
+        project_path: projectPath,
+        chapter_id: scope === 'chapter' && activeChapter ? activeChapter.id : null,
+        mode,
+        defaultName: baseName,
+      })
+      if (res?.status === 'ok') {
+        setStatusMsg({
+          ok: true,
+          text: t('pentimento.flptmExported', 'Saved · {{size}} ({{sessions}} sessions)', {
+            size: fmtBytes(res.byte_size),
+            sessions: res.sessions ?? 0,
+          }),
+        })
+      } else if (res?.status === 'cancelled') {
+        setStatusMsg({ ok: false, text: t('pentimento.saveCancelled', 'Not saved') })
+      } else {
+        setStatusMsg({ ok: false, text: res?.message || res?.detail || t('pentimento.exportFailed', 'Export failed') })
+      }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err?.message || t('pentimento.exportFailed', 'Export failed') })
+    } finally {
+      setExporting(false)
+    }
+  }, [projectPath, projectName, activeChapter, scope, mode, exporting, t])
+
+  return (
+    <div className="settings-modal-overlay" onClick={onClose}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: 480,
+          maxWidth: '92vw',
+          background: 'var(--bg-surface)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: 6,
+          padding: 24,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 18,
+          color: 'var(--text-primary)',
+        }}
+      >
+        <div>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--accent-amber)' }}>
+            FLESHNOTE · .FLPTM
+          </div>
+          <div style={{ fontFamily: 'var(--font-serif)', fontSize: 20, marginTop: 4 }}>
+            {t('pentimento.exportFlptmTitle', 'Export Portable Replay')}
+          </div>
+        </div>
+
+        {/* Scope */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>
+            {t('pentimento.exportScope', 'Scope')}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button
+              type="button"
+              disabled={!activeChapter}
+              onClick={() => setScope('chapter')}
+              style={{
+                padding: '9px 10px',
+                borderRadius: 4,
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11,
+                cursor: activeChapter ? 'pointer' : 'not-allowed',
+                opacity: activeChapter ? 1 : 0.45,
+                background: scope === 'chapter' ? 'rgba(217, 151, 63, 0.14)' : 'transparent',
+                border: `1px solid ${scope === 'chapter' ? 'var(--accent-amber)' : 'var(--border-subtle)'}`,
+                color: scope === 'chapter' ? 'var(--accent-amber)' : 'var(--text-secondary)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              title={activeChapter?.title || ''}
+            >
+              {activeChapter ? activeChapter.title : t('pentimento.noChapter', 'No chapter')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScope('book')}
+              style={{
+                padding: '9px 10px',
+                borderRadius: 4,
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11,
+                cursor: 'pointer',
+                background: scope === 'book' ? 'rgba(217, 151, 63, 0.14)' : 'transparent',
+                border: `1px solid ${scope === 'book' ? 'var(--accent-amber)' : 'var(--border-subtle)'}`,
+                color: scope === 'book' ? 'var(--accent-amber)' : 'var(--text-secondary)',
+              }}
+            >
+              {t('pentimento.wholeBook', 'Whole book')}
+            </button>
+          </div>
+        </div>
+
+        {/* Mode */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>
+            {t('pentimento.exportMode', 'Format Mode')}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {modes.map((m) => {
+              const active = mode === m.id
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMode(m.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '10px 12px',
+                    borderRadius: 4,
+                    cursor: 'pointer',
+                    background: active ? 'rgba(217, 151, 63, 0.12)' : 'rgba(255,255,255,0.015)',
+                    border: `1px solid ${active ? 'var(--accent-amber)' : 'var(--border-subtle)'}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                  }}
+                >
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 600, color: active ? 'var(--accent-amber)' : 'var(--text-primary)' }}>
+                    {m.title}
+                  </div>
+                  <div style={{ fontSize: 12, lineHeight: 1.4, color: 'var(--text-secondary)' }}>
+                    {m.desc}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end', marginTop: 4 }}>
+          {statusMsg && (
+            <span style={{
+              marginRight: 'auto',
+              fontSize: 11,
+              fontFamily: 'var(--font-mono)',
+              color: statusMsg.ok ? '#6ec492' : 'var(--text-secondary)',
+            }}>
+              {statusMsg.text}
+            </span>
+          )}
+          <button className="import-btn secondary" onClick={onClose} disabled={exporting}>
+            {t('pentimento.close', 'Close')}
+          </button>
+          <button className="import-btn" onClick={handleExport} disabled={exporting}>
+            {exporting ? t('pentimento.exporting', 'Exporting…') : t('pentimento.exportBtn', 'Export .flptm')}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

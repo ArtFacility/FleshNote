@@ -207,6 +207,8 @@ The manuscript view auto-scrolls to follow the active edit, and speed is adjusta
 | `POST /api/project/pentimento/compact` | Prune old raw ops into `summary_json` |
 | `POST /api/project/pentimento/clear` | Delete all telemetry |
 | `POST /api/project/pentimento/storage` | Telemetry storage accounting |
+| `POST /api/project/pentimento/export-flptm` | Export chapter or book replay as `.flptm` (`replay` \| `censored` \| `verifiable`) — see [`FLPTM.md`](./FLPTM.md) |
+| `POST /api/project/pentimento/inspect-flptm` | Decode and verify a `.flptm` file |
 
 **`backend/routes/chapter_history.py`**
 
