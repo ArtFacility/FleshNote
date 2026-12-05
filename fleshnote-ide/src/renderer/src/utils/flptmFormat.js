@@ -8,6 +8,7 @@ import { diffParagraphs, inlineChange } from './proseDiff.js'
 import { resolveFocusMeta } from './focusModeMeta.js'
 import {
   applyKamikazeReplay,
+  applyPasteReplay,
   buildWpmCadence,
   computeFindReplaceHighlights,
   formatReplaySnapshotLabel,
@@ -125,6 +126,7 @@ export function reconstructFlptmFrames(chapter) {
       label: fr.l || null,
       parent: typeof fr.p === 'number' ? fr.p : i - 1,
       blocks: fr.m || null,
+      pastedLines: fr.pf || null,
       paras,
     })
   }
@@ -443,6 +445,15 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
       }
     }
 
+    let pastedWords = 0
+    if (!isStart && Array.isArray(fr.pastedLines) && fr.pastedLines.length > 0) {
+      const pasted = applyPasteReplay(txSteps, [], fr.pastedLines)
+      txSteps = pasted.steps
+      pastedWords = sess?.pd || pasted.pastedWords
+    } else if (!isStart && sess?.pd > 0 && !fr.pastedLines) {
+      pastedWords = sess.pd
+    }
+
     const label = formatReplaySnapshotLabel({
       kind: fr.kind,
       label: fr.label,
@@ -451,7 +462,7 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
       isLive: fr.kind === 'live',
       session_id: fr.sessionAlias,
     }, i + 1, isStart, t)
-    sessionStep(label, fr.deviceAlias, { merge: isMerge, focus: focusMeta })
+    sessionStep(label, fr.deviceAlias, { merge: isMerge, focus: focusMeta, pastedWords })
 
     // Block-aligned WPM pacing from the session's packed trace
     const wpmTrace = unpackWpmTrace(sess?.w)

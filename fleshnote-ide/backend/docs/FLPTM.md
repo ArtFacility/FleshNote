@@ -92,6 +92,8 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
     - `["+", text]` — insert new paragraph `text`
     - `["~", prefixLen, suffixLen, mid]` — splice `mid` between `prev[:prefixLen]` and `prev[len-suffixLen:]`
   - Optional `m`: `{ "b": lineToBlock, "w": lineWordBase }` emitted only when lists, `<br>`, `<hr>`, or blockquotes cause line indices to diverge from ProseMirror top-level blocks.
+  - Optional `pf`: `[[startLine, endLine], ...]` RLE line ranges of lines inserted by a paste operation (computed before rune redaction so paste playback and paste provenance badges work in `censored` mode too).
+  - Optional `pd` (on `sessions[]`): pasted word count for the session when paste ops exist.
 - **WPM Trace (`w`):** Delta-packed flat int array `[dp, dw_or_w, wpm, ...]`, unpacked sequentially (`p += dp; w = dp == 0 ? w + dw : dw`).
 - **Verifiable Proof (`chapter.proof`):**
   - `ops[sessionAlias]`: `{ "t0_ms": int|null, "rows": [[dt_ms_or_iso, op_code, para, off, len, text, dur_ms, src_code], ...] }`. Timestamps whose millisecond integer round-trips identically to `%Y-%m-%dT%H:%M:%S.%fZ` (ms precision) store compact integer deltas; any other timestamp format stores the exact raw ISO string so `op_fingerprint` and `chain_hash` verify identically.

@@ -252,3 +252,27 @@ test('inserting or deleting a paragraph above shifts wpmSamples block indices (r
     await rec.stop()
   }
 })
+
+test('synthetic NBSP -> space normalization swap does not overwrite previous word WPM with 300', async () => {
+  const api = mockApi()
+  const rec = new PentimentoRecorder(api)
+  rec._recovered = true
+  try {
+    await rec.start('/proj', '1', true)
+    // Simulate typing "Okay " where ProseMirror inserted trailing NBSP and sampled word 0 at ~75 WPM
+    rec.s.wpmSamples.push([0, 0, 75])
+    rec.s.wpmT = Date.now() - 400
+    rec.s.wpmChars = 0
+
+    // Chrome/ProseMirror swaps trailing \u00a0 -> ' s' as user types 's' of the next word
+    rec.hint('text')
+    const txSwap = makeFakeTx(['Okay\u00a0'], ['Okay s'], { from: 5 })
+    rec.onTransaction(txSwap)
+
+    // No extra [0, 0, 300] sample should be pushed for the already-finished word 'Okay'
+    assert.deepEqual(rec.s.wpmSamples, [[0, 0, 75]])
+    assert.equal(rec.s.wpmChars, 1) // just 's'
+  } finally {
+    await rec.stop()
+  }
+})

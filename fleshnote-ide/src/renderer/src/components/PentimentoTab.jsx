@@ -6,6 +6,7 @@ import FocusFlagBadge, { FocusCategoryIcon } from './FocusBadge'
 import { useKamikazeExplosion, KamikazeParticleLayer } from './focus-modes/KamikazeExplosion'
 import {
   replayParents,
+  resolveFrameSessionId,
   applyEdits,
   buildCadence,
   buildWpmCadence,
@@ -15,6 +16,7 @@ import {
   deriveSrcTallies,
   formatReplaySnapshotLabel,
   applyKamikazeReplay,
+  applyPasteReplay,
   computeFindReplaceHighlights,
 } from '../utils/pentimentoReplay'
 
@@ -129,12 +131,14 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   const [caretOffset, setCaretOffset] = useState(0)
   const [glowState, setGlowState] = useState(null)
   const [kamikazeFlash, setKamikazeFlash] = useState(false)
+  const [pasteFlash, setPasteFlash] = useState(false)
 
   const simTimerRef = useRef(null)
   const activeParaRef = useRef(null)
   const paperRef = useRef(null)
   const caretRef = useRef(null)
   const kamikazeFlashTimerRef = useRef(null)
+  const pasteFlashTimerRef = useRef(null)
   const { particles, spawnExplosion, clearParticles } = useKamikazeExplosion()
 
   const triggerKamikazeFlash = useCallback(() => {
@@ -146,9 +150,19 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     }, 520)
   }, [])
 
+  const triggerPasteFlash = useCallback(() => {
+    setPasteFlash(true)
+    if (pasteFlashTimerRef.current) clearTimeout(pasteFlashTimerRef.current)
+    pasteFlashTimerRef.current = setTimeout(() => {
+      setPasteFlash(false)
+      pasteFlashTimerRef.current = null
+    }, 480)
+  }, [])
+
   useEffect(() => {
     return () => {
       if (kamikazeFlashTimerRef.current) clearTimeout(kamikazeFlashTimerRef.current)
+      if (pasteFlashTimerRef.current) clearTimeout(pasteFlashTimerRef.current)
       clearParticles()
     }
   }, [clearParticles])
@@ -195,6 +209,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setCaretPara(null)
     setGlowState(null)
     setKamikazeFlash(false)
+    setPasteFlash(false)
     clearParticles()
   }, [clearParticles])
 
@@ -272,12 +287,16 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         focus: openSess ? resolveFocusMeta(openSess, t) : null,
       })
       const parents = replayParents(states, sessions, currentDevice)
+      const effSessionIds = states.map((_, idx) => resolveFrameSessionId(states, parents, idx))
 
       // A session-start baseline snapshot shares its session_id with the end snapshot
       // that follows it — label it as the session's starting state, not a duplicate.
       const labelFor = (snap, ordinal, isStart) => formatReplaySnapshotLabel(snap, ordinal, isStart, t)
-      const isStartFrame = (snap, next) =>
-        !snap?.isLive && next && !next.isLive && snap.session_id && snap.session_id === next.session_id
+      const isStartFrame = (idx) => {
+        const snap = states[idx]
+        const next = states[idx + 1]
+        return !snap?.isLive && next && !next.isLive && effSessionIds[idx] && effSessionIds[idx] === effSessionIds[idx + 1]
+      }
 
       // Per-paragraph provenance tallies per session: para -> { h, p, m } inserted
       // chars by source (human keyboard, paste, machine-assisted).
@@ -314,7 +333,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       }
       if (states.length > 0) {
         const firstParas = parasFor(0)
-        const firstIsStart = isStartFrame(states[0], states[1])
+        const firstIsStart = isStartFrame(0)
         sessionStep(labelFor(states[0], 1, firstIsStart), states[0].device_id,
           { focus: firstIsStart ? null : (states[0].focus || null) })
         steps.push({ type: 'set', paras: firstParas })
@@ -384,11 +403,15 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           }
           const targetBlocks = cleanProseWithBlocks(snap.html)
           const targetProse = targetBlocks.text
-          const sessOps = opsBySession.get(snap.session_id) || []
-          const hasKamikazeWipes = !isStartFrame(snap, states[i + 1])
-            && snap.focus?.mode === 'kamikaze'
+          const effSid = effSessionIds[i]
+          const effSess = effSid ? sessionById.get(effSid) : null
+          const sessFocus = snap.focus || (effSess ? resolveFocusMeta(effSess, t) : null)
+          const sessOps = opsBySession.get(effSid) || []
+          const isStart = isStartFrame(i)
+          const hasKamikazeWipes = !isStart
+            && sessFocus?.mode === 'kamikaze'
             && sessOps.some(o => o.op_type === 'delete' && o.source === 'machine' && (o.text_content || '').trim())
-          if (!snap.session_id && !snap.isMerge && currentParas.join('\n') === targetProse) {
+          if (!effSid && !snap.isMerge && currentParas.join('\n') === targetProse) {
             continue
           }
           if (snap.isLive && !hasKamikazeWipes && currentParas.join('\n') === targetProse) {
@@ -405,7 +428,6 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
               currentParas = [...parentParas]
             }
           }
-          const isStart = isStartFrame(snap, states[i + 1])
 
           // Snapshot-anchored: diff full paragraph text, patch only what changed.
           const chunks = diffParagraphs(currentParas.join('\n'), targetProse)
@@ -417,13 +439,13 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             else if (ch.type === 'mod') {
               const { edits, addedText, removedText } = inlineChange(ch.before, ch.after)
               const blockIdx = targetBlocks.lineToBlock[idx] ?? idx
-              txSteps.push({ type: 'edit', kind: 'mod', index: idx, edits, deletedWords: countWords(removedText), _added: addedText, _before: ch.before, _tally: tallyFor(snap.session_id, blockIdx) })
+              txSteps.push({ type: 'edit', kind: 'mod', index: idx, edits, deletedWords: countWords(removedText), _added: addedText, _before: ch.before, _tally: tallyFor(effSid, blockIdx) })
               nextParas.push(ch.after); idx++
             }
             else if (ch.type === 'add') {
               const { edits, addedText } = inlineChange('', ch.text)
               const blockIdx = targetBlocks.lineToBlock[idx] ?? idx
-              txSteps.push({ type: 'edit', kind: 'add', index: idx, edits, deletedWords: 0, _added: addedText, _tally: tallyFor(snap.session_id, blockIdx) })
+              txSteps.push({ type: 'edit', kind: 'add', index: idx, edits, deletedWords: 0, _added: addedText, _tally: tallyFor(effSid, blockIdx) })
               nextParas.push(ch.text); idx++
             }
             else if (ch.type === 'del') {
@@ -433,8 +455,8 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             }
           }
 
-          let focusMetaForStep = isStart ? null : (snap.focus || null)
-          if (!isStart && snap.focus?.mode === 'kamikaze') {
+          let focusMetaForStep = isStart ? null : (sessFocus || null)
+          if (!isStart && sessFocus?.mode === 'kamikaze') {
             const kami = applyKamikazeReplay(txSteps, sessOps, currentParas, targetBlocks.lineToBlock)
             txSteps = kami.steps
             if (kami.kamikazeDeletedWords > 0 && focusMetaForStep) {
@@ -442,13 +464,20 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             }
           }
 
+          let pastedWords = 0
+          if (!isStart) {
+            const pasted = applyPasteReplay(txSteps, sessOps)
+            txSteps = pasted.steps
+            pastedWords = pasted.pastedWords
+          }
+
           sessionStep(labelFor(snap, i + 1, isStart), snap.device_id,
-            { merge: !!snap.isMerge, focus: focusMetaForStep })
+            { merge: !!snap.isMerge, focus: focusMetaForStep, pastedWords })
 
           // Pacing overlay: type this transition's added chars with the session's
           // per-word speeds when available, else its real op cadence, else synthetic.
           const { insRefs, insKeys, addedAll } = buildTransitionWpmKeys(snap.html, txSteps, nextParas)
-          const cadence = buildWpmCadence(wpmBySession.get(snap.session_id), insKeys, insRefs.length)
+          const cadence = buildWpmCadence(wpmBySession.get(effSid), insKeys, insRefs.length)
             || buildCadence(sessOps, insRefs.length, addedAll)
           if (cadence) insRefs.forEach((e, k) => { e.delay = cadence[k] })
 
@@ -494,6 +523,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setSimParas([])
     setGlowState(null)
     setKamikazeFlash(false)
+    setPasteFlash(false)
     clearParticles()
   }, [clearParticles])
 
@@ -513,6 +543,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     setCaretOffset(0)
     setGlowState(null)
     setKamikazeFlash(false)
+    setPasteFlash(false)
     clearParticles()
 
     setTimeout(() => {
@@ -528,10 +559,13 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   const deviceMarks = useMemo(() => {
     if (!simSteps || !simSteps.length) return []
     return simSteps.map((st, index) => ({ st, index }))
-      .filter(({ st }) => st.type === 'session' && (st.deviceChanged || st.branch || st.merge || st.restore || st.findReplace || st.focus))
+      .filter(({ st }) => st.type === 'session' && (st.deviceChanged || st.branch || st.merge || st.restore || st.findReplace || st.focus || st.pastedWords > 0))
       .map(({ st, index }) => {
         const focusDesc = st.focus
           ? `${st.focus.modeLabel} (${st.focus.categoryLabel})${st.focus.goal ? ` · ${st.focus.goal}w` : ''}`
+          : null
+        const pasteDesc = st.pastedWords > 0
+          ? t('pentimento.pastedWords', 'Pasted · {{n}} words', { n: st.pastedWords })
           : null
         return {
           index,
@@ -545,11 +579,13 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
                 ? 'var(--accent-purple)'
                 : st.focus
                   ? st.focus.theme.tick
-                  : deviceColor(st.deviceId),
-          title: [st.device?.name, st.label, st.notice, focusDesc].filter(Boolean).join(' · '),
+                  : st.pastedWords > 0
+                    ? 'var(--accent-blue, #4ea1d3)'
+                    : deviceColor(st.deviceId),
+          title: [st.device?.name, st.label, st.notice, focusDesc, pasteDesc].filter(Boolean).join(' · '),
         }
       })
-  }, [simSteps])
+  }, [simSteps, t])
 
   const hasFocusMarks = useMemo(() => deviceMarks.some(m => m.isFocus), [deviceMarks])
 
@@ -627,6 +663,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     if (simTimerRef.current) clearTimeout(simTimerRef.current)
     if (!isPlaying || !simSteps || simSteps.length === 0 || currentStepIndex >= simSteps.length) {
       setKamikazeFlash(false)
+      setPasteFlash(false)
       if (currentStepIndex >= simSteps.length && simSteps.length > 0) {
         setIsPlaying(false)
       }
@@ -711,7 +748,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           setSimParas(prev => { const next = [...prev]; next.splice(step.index, 1); return next })
         }
         if (step.deletedWords) setSimDeleted(prev => prev + step.deletedWords)
-        if (eventStep?.kamikazeBanner) {
+        if (eventStep?.kamikazeBanner || eventStep?.pasteBanner) {
           setEventText('')
           setEventStep(null)
         }
@@ -723,6 +760,40 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     }
 
     const e = edits[k]
+    if (e.type === 'paste_banner') {
+      const delay = Math.max(120, (e.delay ?? 550) / speedMultiplier)
+      triggerPasteFlash()
+      setEventText(t('pentimento.pastedWords', 'Pasted · {{n}} words', { n: e.wordCount || 0 }))
+      setEventStep({ pasteBanner: true })
+      simTimerRef.current = setTimeout(() => {
+        setCurrentOpCharIndex(prev => prev + 1)
+      }, delay)
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
+    }
+
+    if (e.type === 'paste_ins') {
+      const delay = Math.max(6, (e.delay ?? 30) / speedMultiplier)
+      simTimerRef.current = setTimeout(() => {
+        triggerPasteFlash()
+        setSimParas(prev => {
+          const next = [...prev]
+          let cur
+          if (step.kind === 'add' && k === 0) { next.splice(step.index, 0, ''); cur = '' }
+          else if (step.kind === 'add' && prev[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
+          else cur = next[step.index] || ''
+          next[step.index] = cur.slice(0, e.pos) + e.text + cur.slice(e.pos)
+          return next
+        })
+        setCaretPara(step.index)
+        setCaretOffset(e.pos + (e.text || '').length)
+        setCurrentOpCharIndex(prev => prev + 1)
+      }, delay)
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
+    }
     if (e.type === 'kamikaze_warn') {
       const delay = Math.max(80, (e.delay ?? 420) / speedMultiplier)
       const nextEdit = edits[k + 1]
@@ -795,7 +866,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     return () => {
       if (simTimerRef.current) clearTimeout(simTimerRef.current)
     }
-  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, eventStep, t])
+  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, triggerPasteFlash, eventStep, t])
 
   useEffect(() => {
     if (!projectPath) return
@@ -831,7 +902,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     if (eventStep?.restore) {
       return { background: 'rgba(217, 151, 63, 0.16)', border: '1px solid rgba(217, 151, 63, 0.45)', color: '#ebc078' }
     }
-    if (eventStep?.findReplace) {
+    if (eventStep?.findReplace || eventStep?.pasteBanner) {
       return { background: 'rgba(78, 161, 211, 0.16)', border: '1px solid rgba(78, 161, 211, 0.48)', color: '#8ad0f7' }
     }
     if (eventStep?.focus?.theme) {
@@ -923,10 +994,16 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
               flex: 1,
               overflowY: 'auto',
               background: activeFocusTheme ? activeFocusTheme.paperBg : 'var(--bg-surface)',
-              border: `1px solid ${kamikazeFlash ? 'rgba(255, 68, 68, 0.75)' : (activeFocusTheme ? activeFocusTheme.paperBorder : 'var(--border-subtle)')}`,
+              border: `1px solid ${kamikazeFlash
+                ? 'rgba(255, 68, 68, 0.75)'
+                : pasteFlash
+                  ? 'rgba(78, 161, 211, 0.72)'
+                  : (activeFocusTheme ? activeFocusTheme.paperBorder : 'var(--border-subtle)')}`,
               boxShadow: kamikazeFlash
                 ? 'inset 0 0 110px rgba(255, 40, 40, 0.35)'
-                : (activeFocusTheme ? activeFocusTheme.paperGlow : 'none'),
+                : pasteFlash
+                  ? 'inset 0 0 90px rgba(78, 161, 211, 0.25)'
+                  : (activeFocusTheme ? activeFocusTheme.paperGlow : 'none'),
               transition: 'background 0.55s ease, border-color 0.25s ease, box-shadow 0.25s ease',
               borderRadius: 4,
               padding: 24,

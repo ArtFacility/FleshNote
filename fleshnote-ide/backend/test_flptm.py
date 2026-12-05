@@ -218,6 +218,34 @@ class FlptmTests(unittest.TestCase):
                 project_path=self.proj, dest_path=out_file, mode="bogus",
             ))
 
+    def test_manual_pin_does_not_dedup_session_snapshot_and_paste_ranges_export(self):
+        # Chapter 2 starts empty and gets a typed intro + <br>-separated paste + manual pin before session_end
+        s = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2", snapshot_html="<p></p>"))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T12:00:00Z", op_type="insert", para_index=0, char_offset=0, length=6, text_content="Intro:", source="human"),
+                pent.Op(timestamp="2026-12-01T12:00:05Z", op_type="paste", para_index=0, char_offset=7, length=46, text_content="Pasted line alpha here\ufffcPasted line beta here", source="paste"),
+            ],
+        ))
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("Intro:\n\nPasted line alpha here\nPasted line beta here")
+        chapter_history.history_pin(chapter_history.PinRequest(project_path=self.proj, chapter_id="2", label="Mid pin"))
+        end_res = pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s["session_id"]))
+        # Manual pin must NOT prevent the session from getting its own closing snapshot
+        self.assertIsNotNone(end_res["snapshot_id"])
+
+        out_file = os.path.join(self.root, "ch2_paste.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_file, chapter_id="2", mode="censored")
+        with open(out_file, "rb") as f:
+            payload = flptm.decode_flptm(f.read())
+        ch2 = payload["chapters"][0]
+        self.assertEqual(ch2["sessions"][0]["pd"], 8)
+        self.assertTrue(any(fr.get("pf") for fr in ch2["frames"]))
+
 
 if __name__ == "__main__":
     unittest.main()
