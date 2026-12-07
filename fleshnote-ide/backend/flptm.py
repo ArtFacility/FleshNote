@@ -43,6 +43,7 @@ from project_io import safe_md_path
 
 MAGIC = b"FLPTM\x01"
 FORMAT_VERSION = 1
+EXPORT_FORMATS = ("flptm", "html")
 MODES = ("replay", "censored", "verifiable")
 MAX_FLPTM_JSON_BYTES = 128 * 1024 * 1024  # 128 MB decompressed safety cap
 
@@ -710,6 +711,10 @@ def _build_chapter_export(
                         piece.startswith(norm_ln[:14]) or piece.endswith(norm_ln[-14:])
                         for piece in paste_pieces
                     ))
+                    or (len(norm_ln) >= 28 and norm_ln not in human_lines and any(
+                        norm_ln[len(norm_ln) // 4 : len(norm_ln) // 4 + 16] in piece
+                        for piece in paste_pieces
+                    ))
                 )
                 if is_paste:
                     matched_indices.append(li)
@@ -958,11 +963,15 @@ def export_flptm(
     dest_path: Optional[str] = None,
     chapter_id: Optional[str] = None,
     mode: str = "replay",
+    export_format: str = "flptm",
 ) -> Dict[str, Any]:
-    """Build (and optionally write) a .flptm v1 replay package for one chapter or the whole book."""
+    """Build (and optionally write) a .flptm v1 replay package or standalone .html for one chapter or the whole book."""
     mode_norm = (mode or "replay").strip().lower()
     if mode_norm not in MODES:
         raise ValueError(f"Unsupported .flptm mode: {mode!r} (expected replay, censored, or verifiable)")
+    fmt_norm = (export_format or "flptm").strip().lower()
+    if fmt_norm not in EXPORT_FORMATS:
+        raise ValueError(f"Unsupported .flptm export format: {export_format!r} (expected flptm or html)")
 
     from routes.pentimento import _get_db as _pentimento_db
 
@@ -1048,22 +1057,32 @@ def export_flptm(
     }
 
     blob = encode_flptm(payload)
+    if fmt_norm == "html":
+        import flptm_html
+        out_bytes = flptm_html.render_standalone_html(blob, payload).encode("utf-8")
+    else:
+        out_bytes = blob
+
     if dest_path:
         parent = os.path.dirname(os.path.abspath(dest_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
         tmp_path = f"{dest_path}.tmp"
         with open(tmp_path, "wb") as f:
-            f.write(blob)
+            f.write(out_bytes)
         os.replace(tmp_path, dest_path)
 
-    return {
+    res: Dict[str, Any] = {
         "status": "ok",
         "path": dest_path,
-        "byte_size": len(blob),
+        "byte_size": len(out_bytes),
+        "format": fmt_norm,
         "mode": mode_norm,
         "redacted": mode_norm == "censored",
         "chapters": totals["chapters"],
         "sessions": totals["sessions"],
         "frames": totals["frames"],
     }
+    if fmt_norm == "html":
+        res["flptm_byte_size"] = len(blob)
+    return res

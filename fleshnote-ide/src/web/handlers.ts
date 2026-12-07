@@ -289,15 +289,29 @@ export const webHandlers = {
   'api:pentimentoExportFlptm': async (_e: unknown, payload: any) => {
     try {
       const { exports } = await info()
-      const dest = `${exports}/${safeFileName(payload?.defaultName)}.flptm`
+      const isHtml = payload?.format === 'html'
+      const ext = isHtml ? 'html' : 'flptm'
+      const dest = `${exports}/${safeFileName(payload?.defaultName)}.${ext}`
       const res = await backendPost('/api/project/pentimento/export-flptm', {
         project_path: payload.project_path,
         dest_path: dest,
         chapter_id: payload.chapter_id || null,
-        mode: payload.mode || 'replay'
+        mode: payload.mode || 'replay',
+        format: ext
       })
       if (res?.status === 'ok') download(res.path || dest)
       return res
+    } catch (err: any) {
+      return { status: 'error', message: err.message }
+    }
+  },
+  'api:pentimentoOpenFlptm': async (_e: unknown, payload: any) => {
+    try {
+      if (payload?.path) return { status: 'unsupported' }
+      const [file] = await pick({ filters: [{ name: 'FleshNote Pentimento Replay', extensions: ['flptm'] }] })
+      if (!file) return { status: 'cancelled' }
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      return { status: 'ok', path: null, fileName: file.name, bytes }
     } catch (err: any) {
       return { status: 'error', message: err.message }
     }

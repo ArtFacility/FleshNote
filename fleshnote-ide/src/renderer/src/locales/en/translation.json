@@ -612,7 +612,24 @@
     "reviewRemoveConfirm": "Delete your notes?",
     "reviewLocked": "no longer opens (expired or withdrawn)",
     "reviewUntil": "readable until {{date}}",
-    "collectLocked": "locked review (opens with this project)"
+    "collectLocked": "locked review (opens with this project)",
+    "flptmBrowse": "Open .flptm file",
+    "flptmCardCensored": "Draft cuts and scrapped twists appear as Old Hungarian runes until final text lands.",
+    "flptmCardReplay": "Plays word-by-word typing speeds, focus mode themes, and Kamikaze explosions.",
+    "flptmCardVerifiable": "Checks embedded SHA-256 session chains directly in the player.",
+    "flptmDrop": "Drop a .flptm file here",
+    "flptmDropHint": "Supports Compact Replay, Censored Runes, and Verifiable Proof packages.",
+    "flptmLoading": "Opening replay…",
+    "flptmOpenError": "Could not read .flptm replay file.",
+    "navPentimento": "Pentimento",
+    "navReplay": "Pentimento Replay",
+    "replaySub": "Open a shared .flptm replay file to watch how a chapter or book was written — no project database required.",
+    "replayTitle": "Watch a writing replay",
+    "recentReplays": "Recently opened",
+    "flptmMissing": "File not found — it may have been moved or deleted.",
+    "removeRecent": "Remove",
+    "flptmChapters": "{{n}} chapters",
+    "flptmLastOpened": "opened {{date}}"
   },
   "q": {
     "errorCreating": "Error creating project. Check terminal for python logs.",
@@ -875,12 +892,30 @@
     "exportWrapPdf": "Print-ready Wrap PDF (300 DPI)",
     "exportWrapPng": "Print-ready Wrap PNG (300 DPI)",
     "tpl": {
-      "classic-framed": { "name": "Classic Framed", "desc": "Double-rule frame, ornate divider, and balanced back-cover blurb." },
-      "grimoire": { "name": "Dark Grimoire", "desc": "Obsidian gradient, gold corner flourishes, and celestial crest." },
-      "minimal-band": { "name": "Minimalist Band", "desc": "Bold geometric band across the lower third with crisp sans typography." },
-      "editorial-bold": { "name": "Editorial Type", "desc": "High-contrast stacked display type framed by hairline rules." },
-      "split-horizon": { "name": "Split Horizon", "desc": "Two-tone split panel with a diamond medallion bridging the horizon." },
-      "romantic-crest": { "name": "Romantic Crest", "desc": "Warm radial glow, soft rounded border, circular crest, and italic serif." }
+      "classic-framed": {
+        "name": "Classic Framed",
+        "desc": "Double-rule frame, ornate divider, and balanced back-cover blurb."
+      },
+      "grimoire": {
+        "name": "Dark Grimoire",
+        "desc": "Obsidian gradient, gold corner flourishes, and celestial crest."
+      },
+      "minimal-band": {
+        "name": "Minimalist Band",
+        "desc": "Bold geometric band across the lower third with crisp sans typography."
+      },
+      "editorial-bold": {
+        "name": "Editorial Type",
+        "desc": "High-contrast stacked display type framed by hairline rules."
+      },
+      "split-horizon": {
+        "name": "Split Horizon",
+        "desc": "Two-tone split panel with a diamond medallion bridging the horizon."
+      },
+      "romantic-crest": {
+        "name": "Romantic Crest",
+        "desc": "Warm radial glow, soft rounded border, circular crest, and italic serif."
+      }
     },
     "experimental": "This is an experimental feature, future updates to expand the editor may break your existing covers."
   },
@@ -1655,7 +1690,53 @@
     "sessionStart": "Session {{n}} — start",
     "srcHuman": "Typed",
     "srcPaste": "Pasted",
-    "srcMachine": "Assisted"
+    "srcMachine": "Assisted",
+    "compiling": "COMPILING LOGS…",
+    "exitSim": "Exit Simulation",
+    "exportBtn": "Export .flptm",
+    "exportFailed": "Export failed",
+    "exportFlptm": "Export .flptm Replay",
+    "exportFlptmTitle": "Export Portable Replay",
+    "exportMode": "Format Mode",
+    "exportScope": "Scope",
+    "exportedAt": "exported",
+    "exporting": "Exporting…",
+    "finalState": "Final state",
+    "flptmCensoredPill": "◈ Censored Runes",
+    "flptmExported": "Saved · {{size}} ({{sessions}} sessions)",
+    "flptmInfo": "Replay Summary",
+    "flptmModeCensored": "Censored Runes",
+    "flptmModeCensoredDesc": "Replaces non-final drafts, cut scenes, and pin notes with Old Hungarian runes before export. Safe for public sharing.",
+    "flptmModeReplay": "Compact Replay",
+    "flptmModeReplayDesc": "Full writing history with WPM pacing, focus flags, and Kamikaze bursts in the smallest shareable file.",
+    "flptmModeVerifiable": "Verifiable Full",
+    "flptmModeVerifiableDesc": "Includes packed ops and TSA receipts so SHA-256 chains verify without your project database.",
+    "flptmReplayPill": "FLPTM v1 · Replay",
+    "flptmTamperedPill": "✗ Chain Verification Failed",
+    "flptmVerifiedPill": "✓ Verified · {{n}} sessions{{tsa}}",
+    "kamikazeEaten": "eaten by Kamikaze",
+    "kamikazeEating": "Kamikaze · deleting idle words",
+    "noChapter": "No chapter",
+    "pastedWords": "Pasted · {{n}} words",
+    "pause": "Pause",
+    "play": "Play",
+    "replay": "Replay",
+    "restart": "Restart",
+    "simControls": "Playback Controls",
+    "simPrep": "Preparing writing simulation...",
+    "simStats": "Live Stats",
+    "simulate": "Replay Writing",
+    "simulation": "Simulation",
+    "speed": "Speed",
+    "timeline": "Timeline",
+    "wholeBook": "Whole book",
+    "wordsWritten": "words written",
+    "exportFormat": "Output File",
+    "exportFmtFlptm": ".flptm Package",
+    "exportFmtFlptmDesc": "Compact replay file for FleshNote",
+    "exportFmtHtml": "Standalone .html",
+    "exportFmtHtmlDesc": "Offline web page — plays in any browser",
+    "exportBtnHtml": "Export .html"
   },
   "pentimentoSettings": {
     "title": "Writing Process (Pentimento)",

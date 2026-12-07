@@ -619,6 +619,9 @@ export function applyPasteReplay(txSteps, sessionOps = [], pastedLineRanges = nu
         (normRun.length >= 24 && pastePieces.some(p => p.includes(normRun))) ||
         (normRun.length >= 14 && !humanInsertLines.has(normRun) && pastePieces.some(
           p => p.startsWith(normRun.slice(0, 14)) || p.endsWith(normRun.slice(-14))
+        )) ||
+        (normRun.length >= 28 && !humanInsertLines.has(normRun) && pastePieces.some(
+          p => p.includes(normRun.slice(Math.floor(normRun.length / 4), Math.floor(normRun.length / 4) + 16))
         ))
       )
       if (isWholePaste) {
@@ -683,9 +686,85 @@ export function applyPasteReplay(txSteps, sessionOps = [], pastedLineRanges = nu
     firstPasteStep.edits.splice(firstPasteEditIdx, 0, {
       type: 'paste_banner',
       wordCount: totalPastedWords,
-      delay: 550,
+      delay: 750,
     })
   }
 
   return { steps, pastedWords: totalPastedWords }
+}
+
+const isPurePasteStep = (st) => (
+  st?.type === 'edit' &&
+  (st.kind === 'add' || st.kind === 'mod') &&
+  !(st.deletedWords > 0) &&
+  Array.isArray(st.edits) &&
+  st.edits.length > 0 &&
+  st.edits.every(e => e.type === 'paste_ins')
+)
+
+const isBlankAddStep = (st) => (
+  st?.type === 'edit' &&
+  st.kind === 'add' &&
+  !(st.deletedWords > 0) &&
+  (!st.edits || st.edits.length === 0)
+)
+
+// Collect a contiguous chunk of pure paste_ins steps (bridging blank separator lines
+// only when followed by more paste_ins steps) so large pastes appear in one instant pop.
+export function collectInstantPasteBatch(simSteps, startIndex, charIndex) {
+  if (!Array.isArray(simSteps) || startIndex < 0 || startIndex >= simSteps.length) return null
+  const first = simSteps[startIndex]
+  if (!first || first.type !== 'edit' || (first.kind !== 'add' && first.kind !== 'mod') || first.deletedWords > 0) {
+    return null
+  }
+  const edits = first.edits || []
+  if (charIndex < 0 || charIndex >= edits.length) return null
+  for (let i = 0; i < charIndex; i++) {
+    if (edits[i].type !== 'paste_banner' && edits[i].type !== 'kamikaze_warn') return null
+  }
+  const tail = edits.slice(charIndex)
+  if (!tail.length || !tail.every(e => e.type === 'paste_ins')) return null
+
+  let endIndex = startIndex + 1
+  while (endIndex < simSteps.length) {
+    if (isPurePasteStep(simSteps[endIndex])) {
+      endIndex++
+      continue
+    }
+    if (isBlankAddStep(simSteps[endIndex])) {
+      let probe = endIndex + 1
+      while (probe < simSteps.length && isBlankAddStep(simSteps[probe])) probe++
+      if (probe < simSteps.length && isPurePasteStep(simSteps[probe])) {
+        endIndex = probe + 1
+        continue
+      }
+    }
+    break
+  }
+
+  return { endIndex, steps: simSteps.slice(startIndex, endIndex) }
+}
+
+export function applyPasteBatchToParas(prevParas, batchSteps) {
+  const nextParas = [...(prevParas || [])]
+  let caretPara = null
+  let caretOffset = 0
+  for (const st of batchSteps || []) {
+    if (st.type !== 'edit') continue
+    if (st.kind === 'add') {
+      const text = applyEdits('', st.edits || [])
+      nextParas.splice(st.index, 0, text)
+      caretPara = st.index
+      const lastPaste = [...(st.edits || [])].reverse().find(e => e.type === 'paste_ins')
+      caretOffset = lastPaste ? lastPaste.pos + (lastPaste.text || '').length : text.length
+    } else if (st.kind === 'mod') {
+      const prev = nextParas[st.index] || ''
+      const text = applyEdits(prev, st.edits || [])
+      nextParas[st.index] = text
+      caretPara = st.index
+      const lastPaste = [...(st.edits || [])].reverse().find(e => e.type === 'paste_ins')
+      caretOffset = lastPaste ? lastPaste.pos + (lastPaste.text || '').length : text.length
+    }
+  }
+  return { nextParas, caretPara, caretOffset }
 }
