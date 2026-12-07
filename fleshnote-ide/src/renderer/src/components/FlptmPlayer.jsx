@@ -3,7 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { FOCUS_THEMES } from '../utils/focusModeMeta'
 import FocusFlagBadge, { FocusCategoryIcon } from './FocusBadge'
 import { useKamikazeExplosion, KamikazeParticleLayer } from './focus-modes/KamikazeExplosion'
-import { applyEdits, deriveSrcTallies } from '../utils/pentimentoReplay'
+import {
+  applyEdits,
+  deriveSrcTallies,
+  collectInstantPasteBatch,
+  applyPasteBatchToParas,
+} from '../utils/pentimentoReplay'
 import { buildFlptmReplaySteps } from '../utils/flptmFormat'
 
 function deviceColor(id) {
@@ -121,7 +126,12 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
   const caretRef = useRef(null)
   const kamikazeFlashTimerRef = useRef(null)
   const pasteFlashTimerRef = useRef(null)
+  const eventStepRef = useRef(null)
   const { particles, spawnExplosion, clearParticles } = useKamikazeExplosion()
+
+  useEffect(() => {
+    eventStepRef.current = eventStep
+  }, [eventStep])
 
   const triggerKamikazeFlash = useCallback(() => {
     setKamikazeFlash(true)
@@ -295,6 +305,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
           : step.device && (step.deviceChanged || step.branch || step.merge)
             ? `${step.device.name} · ${step.label}` : step.label)
       setEventStep(step)
+      eventStepRef.current = step
       setHudSess(step.label)
       setHudDevice(step.deviceId || null)
       setHudDeviceInfo(step.device || null)
@@ -307,12 +318,15 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
       simTimerRef.current = setTimeout(() => {
         if (!step.findReplace) {
           setEventText('')
+          eventStepRef.current = null
           setEventStep(null)
         }
         setCurrentStepIndex(prev => prev + 1)
         setCurrentOpCharIndex(0)
       }, waitMs)
-      return
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
     }
 
     if (step.type === 'find_replace_glow') {
@@ -321,7 +335,9 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
       setGlowState({ phase: step.phase, highlights: step.highlights })
       if (step.banner) {
         setEventText(step.banner)
-        setEventStep({ findReplace: true, meta: step.meta })
+        const frStep = { findReplace: true, meta: step.meta }
+        eventStepRef.current = frStep
+        setEventStep(frStep)
       }
       const holdMs = step.phase === 'before'
         ? Math.max(250, 900 / speedMultiplier)
@@ -330,12 +346,15 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
         if (step.phase === 'after') {
           setGlowState(null)
           setEventText('')
+          eventStepRef.current = null
           setEventStep(null)
         }
         setCurrentStepIndex(prev => prev + 1)
         setCurrentOpCharIndex(0)
       }, holdMs)
-      return
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
     }
 
     if (step.type === 'set') {
@@ -358,8 +377,9 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
           setSimParas(prev => { const next = [...prev]; next.splice(step.index, 1); return next })
         }
         if (step.deletedWords) setSimDeleted(prev => prev + step.deletedWords)
-        if (eventStep?.kamikazeBanner || eventStep?.pasteBanner) {
+        if (eventStepRef.current?.kamikazeBanner || eventStepRef.current?.pasteBanner) {
           setEventText('')
+          eventStepRef.current = null
           setEventStep(null)
         }
         setCaretPara(null)
@@ -370,11 +390,16 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     }
 
     const e = edits[k]
+    const isFirstMutatingEdit = !edits.slice(0, k).some(
+      x => x.type === 'ins' || x.type === 'del' || x.type === 'paste_ins' || x.type === 'kamikaze_del'
+    )
     if (e.type === 'paste_banner') {
-      const delay = Math.max(120, (e.delay ?? 550) / speedMultiplier)
+      const delay = Math.max(320, (e.delay ?? 750) / speedMultiplier)
       triggerPasteFlash()
       setEventText(t('pentimento.pastedWords', 'Pasted · {{n}} words', { n: e.wordCount || 0 }))
-      setEventStep({ pasteBanner: true })
+      const nextBanner = { pasteBanner: true }
+      eventStepRef.current = nextBanner
+      setEventStep(nextBanner)
       simTimerRef.current = setTimeout(() => {
         setCurrentOpCharIndex(prev => prev + 1)
       }, delay)
@@ -384,14 +409,35 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     }
 
     if (e.type === 'paste_ins') {
+      const batch = collectInstantPasteBatch(simSteps, currentStepIndex, k)
+      if (batch) {
+        simTimerRef.current = setTimeout(() => {
+          triggerPasteFlash()
+          setSimParas(prev => applyPasteBatchToParas(prev, batch.steps).nextParas)
+          const lastStep = batch.steps[batch.steps.length - 1]
+          const lastPaste = [...(lastStep?.edits || [])].reverse().find(x => x.type === 'paste_ins')
+          setCaretPara(lastStep?.index ?? step.index)
+          setCaretOffset(lastPaste ? lastPaste.pos + (lastPaste.text || '').length : 0)
+          if (eventStepRef.current?.pasteBanner) {
+            setEventText('')
+            eventStepRef.current = null
+            setEventStep(null)
+          }
+          setCurrentStepIndex(batch.endIndex)
+          setCurrentOpCharIndex(0)
+        }, 16)
+        return () => {
+          if (simTimerRef.current) clearTimeout(simTimerRef.current)
+        }
+      }
       const delay = Math.max(6, (e.delay ?? 30) / speedMultiplier)
       simTimerRef.current = setTimeout(() => {
         triggerPasteFlash()
         setSimParas(prev => {
           const next = [...prev]
           let cur
-          if (step.kind === 'add' && k === 0) { next.splice(step.index, 0, ''); cur = '' }
-          else if (step.kind === 'add' && prev[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
+          if (step.kind === 'add' && isFirstMutatingEdit) { next.splice(step.index, 0, ''); cur = '' }
+          else if (step.kind === 'add' && next[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
           else cur = next[step.index] || ''
           next[step.index] = cur.slice(0, e.pos) + e.text + cur.slice(e.pos)
           return next
@@ -413,7 +459,9 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
       }
       triggerKamikazeFlash()
       setEventText(t('pentimento.kamikazeEating', 'Kamikaze · deleting idle words'))
-      setEventStep({ focus: { category: 'punishing' }, kamikazeBanner: true })
+      const kamiBanner = { focus: { category: 'punishing' }, kamikazeBanner: true }
+      eventStepRef.current = kamiBanner
+      setEventStep(kamiBanner)
       simTimerRef.current = setTimeout(() => {
         setCurrentOpCharIndex(prev => prev + 1)
       }, delay)
@@ -461,7 +509,8 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
       setSimParas(prev => {
         const next = [...prev]
         let cur
-        if (step.kind === 'add' && k === 0) { next.splice(step.index, 0, ''); cur = '' }
+        if (step.kind === 'add' && isFirstMutatingEdit) { next.splice(step.index, 0, ''); cur = '' }
+        else if (step.kind === 'add' && next[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
         else cur = next[step.index] || ''
         if (e.type === 'ins') next[step.index] = cur.slice(0, e.pos) + e.ch + cur.slice(e.pos)
         else next[step.index] = cur.slice(0, e.pos) + cur.slice(e.pos + 1)
@@ -475,7 +524,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
     return () => {
       if (simTimerRef.current) clearTimeout(simTimerRef.current)
     }
-  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, triggerPasteFlash, eventStep, t])
+  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, triggerPasteFlash, t])
 
   const deviceMarks = useMemo(() => {
     if (!simSteps || !simSteps.length) return []
@@ -586,7 +635,7 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
       }
     }
     return {
-      text: 'FLPTM v1 · Replay',
+      text: t('pentimento.flptmReplayPill', 'FLPTM v1 · Replay'),
       style: { background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-tertiary)' },
     }
   }, [payload, verification, t])

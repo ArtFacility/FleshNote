@@ -246,6 +246,79 @@ class FlptmTests(unittest.TestCase):
         self.assertEqual(ch2["sessions"][0]["pd"], 8)
         self.assertTrue(any(fr.get("pf") for fr in ch2["frames"]))
 
+    def test_pf_detects_pasted_line_edited_at_both_start_and_end(self):
+        s = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2", snapshot_html="<p></p>"))
+        original = "She walked slowly across the quiet courtyard toward the eastern gate before dusk."
+        edited = "Ethel walked slowly across the quiet courtyard toward the eastern gate at midnight."
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T12:10:00Z", op_type="paste", para_index=0, char_offset=0, length=len(original), text_content=original, source="paste"),
+            ],
+        ))
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write(edited)
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s["session_id"]))
+
+        out_file = os.path.join(self.root, "ch2_edited_paste.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_file, chapter_id="2", mode="censored")
+        with open(out_file, "rb") as f:
+            payload = flptm.decode_flptm(f.read())
+        ch2 = payload["chapters"][0]
+        self.assertTrue(any(fr.get("pf") == [[0, 0]] for fr in ch2["frames"]))
+
+    def test_standalone_html_export_across_modes_and_route(self):
+        import flptm_html
+
+        for mode in ("replay", "censored", "verifiable"):
+            out_html = os.path.join(self.root, f"ch1_{mode}.html")
+            res = flptm.export_flptm(
+                self.proj,
+                dest_path=out_html,
+                chapter_id="1",
+                mode=mode,
+                export_format="html",
+            )
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["format"], "html")
+            self.assertGreater(res["byte_size"], res["flptm_byte_size"])
+
+            with open(out_html, "r", encoding="utf-8") as f:
+                html_text = f.read()
+
+            self.assertTrue(html_text.startswith("<!DOCTYPE html>"))
+            self.assertIn("<flptm-player", html_text)
+            self.assertNotIn("http://", html_text.lower())
+            self.assertNotIn("https://", html_text.lower())
+
+            extracted_blob = flptm_html.extract_flptm_bytes_from_html(html_text)
+            payload = flptm.decode_flptm(extracted_blob)
+            self.assertEqual(payload["mode"], mode)
+            if mode == "verifiable":
+                report = flptm.verify_flptm(payload)
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["verified_sessions"], 2)
+            elif mode == "censored":
+                self.assertNotIn("SECRET_TWIST_ALPHA", html_text)
+                self.assertNotIn("DOOMED_KAMIKAZE", html_text)
+                self.assertNotIn("PRIVATE_PIN_NOTE_XYZ", html_text)
+
+        # Route format='html' round-trip
+        route_html = os.path.join(self.root, "route_ch1.html")
+        rres = pent.export_flptm_route(pent.ExportFlptmRequest(
+            project_path=self.proj,
+            dest_path=route_html,
+            chapter_id="1",
+            mode="verifiable",
+            format="html",
+        ))
+        self.assertEqual(rres["format"], "html")
+        with open(route_html, "r", encoding="utf-8") as f:
+            self.assertIn("<flptm-player", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

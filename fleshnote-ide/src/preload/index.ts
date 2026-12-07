@@ -69,6 +69,7 @@ const api = {
   pentimentoClear: (payload) => ipcRenderer.invoke('api:pentimentoClear', payload),
   pentimentoStorage: (payload) => ipcRenderer.invoke('api:pentimentoStorage', payload),
   pentimentoExportFlptm: (payload) => ipcRenderer.invoke('api:pentimentoExportFlptm', payload),
+  pentimentoOpenFlptm: (payload) => ipcRenderer.invoke('api:pentimentoOpenFlptm', payload),
   captureShowcase: (payload) => ipcRenderer.invoke('pentimento:captureShowcase', payload),
   chapterHistoryList: (payload) => ipcRenderer.invoke('api:chapterHistoryList', payload),
   chapterHistoryPreview: (payload) => ipcRenderer.invoke('api:chapterHistoryPreview', payload),

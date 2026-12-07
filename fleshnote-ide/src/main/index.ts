@@ -1,5 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, protocol, net } from 'electron'
-import { dirname, isAbsolute, join } from 'path'
+import { basename, dirname, isAbsolute, join } from 'path'
 import { pathToFileURL } from 'url'
 import fs from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -1054,20 +1054,60 @@ app.whenReady().then(async () => {
     try {
       const win = BrowserWindow.fromWebContents(event.sender)
       if (!win) return { status: 'error', message: 'No window' }
+      const isHtml = payload?.format === 'html'
+      const ext = isHtml ? 'html' : 'flptm'
       const { canceled, filePath } = await saveDialog(win, {
-        title: 'Export Pentimento Replay',
-        defaultPath: join(app.getPath('documents'), `${safeFileName(payload?.defaultName)}.flptm`),
-        filters: [{ name: 'FleshNote Pentimento Replay', extensions: ['flptm'] }]
+        title: isHtml ? 'Export Standalone Pentimento Replay' : 'Export Pentimento Replay',
+        defaultPath: join(app.getPath('documents'), `${safeFileName(payload?.defaultName)}.${ext}`),
+        filters: [
+          isHtml
+            ? { name: 'Standalone Pentimento Replay (HTML)', extensions: ['html'] }
+            : { name: 'FleshNote Pentimento Replay', extensions: ['flptm'] }
+        ]
       })
       if (canceled || !filePath) return { status: 'cancelled' }
       return await backendPost('/api/project/pentimento/export-flptm', {
         project_path: payload.project_path,
         dest_path: filePath,
         chapter_id: payload.chapter_id || null,
-        mode: payload.mode || 'replay'
+        mode: payload.mode || 'replay',
+        format: ext
       })
     } catch (err: any) {
       console.error('Export .flptm failed:', err)
+      return { status: 'error', message: err.message }
+    }
+  })
+  ipcMain.handle('api:pentimentoOpenFlptm', async (event, payload) => {
+    try {
+      let filePath = payload?.path
+      if (filePath !== undefined && filePath !== null) {
+        if (typeof filePath !== 'string' || !filePath.toLowerCase().endsWith('.flptm')) {
+          return { status: 'error', message: 'Invalid .flptm path' }
+        }
+        if (!fs.existsSync(filePath)) return { status: 'missing' }
+      } else {
+        const win = BrowserWindow.fromWebContents(event.sender)
+        const dialogOpts: Electron.OpenDialogOptions = {
+          properties: ['openFile'],
+          title: 'Open Pentimento Replay',
+          filters: [{ name: 'FleshNote Pentimento Replay', extensions: ['flptm'] }]
+        }
+        const { canceled, filePaths } = win
+          ? await openDialog(win, dialogOpts)
+          : await openDialog(dialogOpts)
+        if (canceled || !filePaths?.[0]) return { status: 'cancelled' }
+        filePath = filePaths[0]
+      }
+      const stat = fs.statSync(filePath)
+      if (!stat.isFile()) return { status: 'missing' }
+      if (stat.size > 64 * 1024 * 1024) {
+        return { status: 'error', message: '.flptm file exceeds 64 MB limit' }
+      }
+      const bytes = fs.readFileSync(filePath)
+      return { status: 'ok', path: filePath, fileName: basename(filePath), bytes }
+    } catch (err: any) {
+      console.error('Open .flptm failed:', err)
       return { status: 'error', message: err.message }
     }
   })

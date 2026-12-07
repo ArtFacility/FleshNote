@@ -8,6 +8,8 @@ import {
   formatReplaySnapshotLabel,
   applyKamikazeReplay,
   applyPasteReplay,
+  collectInstantPasteBatch,
+  applyPasteBatchToParas,
   deriveSrcTallies,
   replayParents,
   resolveFrameSessionId,
@@ -180,4 +182,86 @@ test('applyPasteReplay converts multi-line paste to paste_banner + paste_ins and
   assert.equal(applyEdits('', steps[2].edits), 'Ethel looked into the closet,')
   assert.equal(steps[3].edits[0].type, 'paste_ins')
   assert.equal(applyEdits('', steps[3].edits), 'into her traveling bag.')
+})
+
+test('applyPasteReplay detects pasted line edited at both start and end via interior slice', () => {
+  const original = 'She walked slowly across the quiet courtyard toward the eastern gate before dusk.'
+  const edited = 'Ethel walked slowly across the quiet courtyard toward the eastern gate at midnight.'
+  const txSteps = [
+    {
+      type: 'edit',
+      kind: 'add',
+      index: 0,
+      edits: [...edited].map((ch, pos) => ({ type: 'ins', pos, ch })),
+      _tally: { h: 10, p: 80, m: 0 },
+    },
+  ]
+  const ops = [
+    { op_type: 'paste', source: 'paste', text_content: original },
+  ]
+  const { steps, pastedWords } = applyPasteReplay(txSteps, ops)
+  assert.ok(pastedWords > 0)
+  assert.equal(steps[0].edits[0].type, 'paste_banner')
+  assert.equal(steps[0].edits[1].type, 'paste_ins')
+  assert.equal(applyEdits('', steps[0].edits), edited)
+})
+
+test('collectInstantPasteBatch and applyPasteBatchToParas reveal multi-paragraph paste chunks together', () => {
+  const simSteps = [
+    { type: 'session', label: 'Session 1' },
+    {
+      type: 'edit',
+      kind: 'add',
+      index: 1,
+      edits: [
+        { type: 'paste_banner', wordCount: 8, delay: 750 },
+        { type: 'paste_ins', pos: 0, text: 'First pasted paragraph.', wordCount: 3, delay: 30 },
+      ],
+    },
+    { type: 'edit', kind: 'add', index: 2, edits: [] },
+    {
+      type: 'edit',
+      kind: 'add',
+      index: 3,
+      edits: [
+        { type: 'paste_ins', pos: 0, text: 'Second pasted paragraph.', wordCount: 3, delay: 30 },
+      ],
+    },
+    { type: 'edit', kind: 'add', index: 4, edits: [] },
+    {
+      type: 'edit',
+      kind: 'add',
+      index: 5,
+      edits: [...'Typed tail'].map((ch, pos) => ({ type: 'ins', pos, ch })),
+    },
+  ]
+
+  // At k=0 (paste_banner) it should NOT batch yet so the banner holds first
+  assert.equal(collectInstantPasteBatch(simSteps, 1, 0), null)
+
+  // At k=1 (paste_ins after paste_banner), batches steps 1..3 (bridges blank line 2, stops before trailing blank 4 + typed 5)
+  const batch = collectInstantPasteBatch(simSteps, 1, 1)
+  assert.ok(batch)
+  assert.equal(batch.endIndex, 4)
+  assert.equal(batch.steps.length, 3)
+
+  // Inserting before an existing trailing paragraph preserves exact order
+  const { nextParas, caretPara, caretOffset } = applyPasteBatchToParas(['Opening.', 'Closing.'], batch.steps)
+  assert.deepEqual(nextParas, ['Opening.', 'First pasted paragraph.', '', 'Second pasted paragraph.', 'Closing.'])
+  assert.equal(caretPara, 3)
+  assert.equal(caretOffset, 'Second pasted paragraph.'.length)
+
+  // Mixed typed prefix + inline paste_ins returns null (not pure paste)
+  const mixedSteps = [
+    {
+      type: 'edit',
+      kind: 'add',
+      index: 0,
+      edits: [
+        { type: 'ins', pos: 0, ch: 'x' },
+        { type: 'paste_ins', pos: 1, text: 'pasted chunk', wordCount: 2, delay: 30 },
+      ],
+    },
+  ]
+  assert.equal(collectInstantPasteBatch(mixedSteps, 0, 1), null)
 })

@@ -17,6 +17,8 @@ import {
   formatReplaySnapshotLabel,
   applyKamikazeReplay,
   applyPasteReplay,
+  collectInstantPasteBatch,
+  applyPasteBatchToParas,
   computeFindReplaceHighlights,
 } from '../utils/pentimentoReplay'
 
@@ -139,7 +141,12 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   const caretRef = useRef(null)
   const kamikazeFlashTimerRef = useRef(null)
   const pasteFlashTimerRef = useRef(null)
+  const eventStepRef = useRef(null)
   const { particles, spawnExplosion, clearParticles } = useKamikazeExplosion()
+
+  useEffect(() => {
+    eventStepRef.current = eventStep
+  }, [eventStep])
 
   const triggerKamikazeFlash = useCallback(() => {
     setKamikazeFlash(true)
@@ -684,6 +691,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           : step.device && (step.deviceChanged || step.branch || step.merge)
             ? `${step.device.name} · ${step.label}` : step.label)
       setEventStep(step)
+      eventStepRef.current = step
       setHudSess(step.label)
       setHudDevice(step.deviceId || null)
       setHudDeviceInfo(step.device || null)
@@ -696,12 +704,15 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       simTimerRef.current = setTimeout(() => {
         if (!step.findReplace) {
           setEventText('')
+          eventStepRef.current = null
           setEventStep(null)
         }
         setCurrentStepIndex(prev => prev + 1)
         setCurrentOpCharIndex(0)
       }, waitMs)
-      return
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
     }
 
     if (step.type === 'find_replace_glow') {
@@ -710,7 +721,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       setGlowState({ phase: step.phase, highlights: step.highlights })
       if (step.banner) {
         setEventText(step.banner)
-        setEventStep({ findReplace: true, meta: step.meta })
+        const frStep = { findReplace: true, meta: step.meta }
+        eventStepRef.current = frStep
+        setEventStep(frStep)
       }
       const holdMs = step.phase === 'before'
         ? Math.max(250, 900 / speedMultiplier)
@@ -719,12 +732,15 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         if (step.phase === 'after') {
           setGlowState(null)
           setEventText('')
+          eventStepRef.current = null
           setEventStep(null)
         }
         setCurrentStepIndex(prev => prev + 1)
         setCurrentOpCharIndex(0)
       }, holdMs)
-      return
+      return () => {
+        if (simTimerRef.current) clearTimeout(simTimerRef.current)
+      }
     }
 
     if (step.type === 'set') {
@@ -748,8 +764,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           setSimParas(prev => { const next = [...prev]; next.splice(step.index, 1); return next })
         }
         if (step.deletedWords) setSimDeleted(prev => prev + step.deletedWords)
-        if (eventStep?.kamikazeBanner || eventStep?.pasteBanner) {
+        if (eventStepRef.current?.kamikazeBanner || eventStepRef.current?.pasteBanner) {
           setEventText('')
+          eventStepRef.current = null
           setEventStep(null)
         }
         setCaretPara(null)
@@ -760,11 +777,16 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     }
 
     const e = edits[k]
+    const isFirstMutatingEdit = !edits.slice(0, k).some(
+      x => x.type === 'ins' || x.type === 'del' || x.type === 'paste_ins' || x.type === 'kamikaze_del'
+    )
     if (e.type === 'paste_banner') {
-      const delay = Math.max(120, (e.delay ?? 550) / speedMultiplier)
+      const delay = Math.max(320, (e.delay ?? 750) / speedMultiplier)
       triggerPasteFlash()
       setEventText(t('pentimento.pastedWords', 'Pasted · {{n}} words', { n: e.wordCount || 0 }))
-      setEventStep({ pasteBanner: true })
+      const nextBanner = { pasteBanner: true }
+      eventStepRef.current = nextBanner
+      setEventStep(nextBanner)
       simTimerRef.current = setTimeout(() => {
         setCurrentOpCharIndex(prev => prev + 1)
       }, delay)
@@ -774,14 +796,35 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     }
 
     if (e.type === 'paste_ins') {
+      const batch = collectInstantPasteBatch(simSteps, currentStepIndex, k)
+      if (batch) {
+        simTimerRef.current = setTimeout(() => {
+          triggerPasteFlash()
+          setSimParas(prev => applyPasteBatchToParas(prev, batch.steps).nextParas)
+          const lastStep = batch.steps[batch.steps.length - 1]
+          const lastPaste = [...(lastStep?.edits || [])].reverse().find(x => x.type === 'paste_ins')
+          setCaretPara(lastStep?.index ?? step.index)
+          setCaretOffset(lastPaste ? lastPaste.pos + (lastPaste.text || '').length : 0)
+          if (eventStepRef.current?.pasteBanner) {
+            setEventText('')
+            eventStepRef.current = null
+            setEventStep(null)
+          }
+          setCurrentStepIndex(batch.endIndex)
+          setCurrentOpCharIndex(0)
+        }, 16)
+        return () => {
+          if (simTimerRef.current) clearTimeout(simTimerRef.current)
+        }
+      }
       const delay = Math.max(6, (e.delay ?? 30) / speedMultiplier)
       simTimerRef.current = setTimeout(() => {
         triggerPasteFlash()
         setSimParas(prev => {
           const next = [...prev]
           let cur
-          if (step.kind === 'add' && k === 0) { next.splice(step.index, 0, ''); cur = '' }
-          else if (step.kind === 'add' && prev[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
+          if (step.kind === 'add' && isFirstMutatingEdit) { next.splice(step.index, 0, ''); cur = '' }
+          else if (step.kind === 'add' && next[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
           else cur = next[step.index] || ''
           next[step.index] = cur.slice(0, e.pos) + e.text + cur.slice(e.pos)
           return next
@@ -803,7 +846,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       }
       triggerKamikazeFlash()
       setEventText(t('pentimento.kamikazeEating', 'Kamikaze · deleting idle words'))
-      setEventStep({ focus: { category: 'punishing' }, kamikazeBanner: true })
+      const kamiBanner = { focus: { category: 'punishing' }, kamikazeBanner: true }
+      eventStepRef.current = kamiBanner
+      setEventStep(kamiBanner)
       simTimerRef.current = setTimeout(() => {
         setCurrentOpCharIndex(prev => prev + 1)
       }, delay)
@@ -852,7 +897,8 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       setSimParas(prev => {
         const next = [...prev]
         let cur
-        if (step.kind === 'add' && k === 0) { next.splice(step.index, 0, ''); cur = '' }
+        if (step.kind === 'add' && isFirstMutatingEdit) { next.splice(step.index, 0, ''); cur = '' }
+        else if (step.kind === 'add' && next[step.index] === undefined) { next.splice(step.index, 0, ''); cur = '' }
         else cur = next[step.index] || ''
         if (e.type === 'ins') next[step.index] = cur.slice(0, e.pos) + e.ch + cur.slice(e.pos)
         else next[step.index] = cur.slice(0, e.pos) + cur.slice(e.pos + 1)
@@ -866,7 +912,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
     return () => {
       if (simTimerRef.current) clearTimeout(simTimerRef.current)
     }
-  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, triggerPasteFlash, eventStep, t])
+  }, [isPlaying, currentStepIndex, currentOpCharIndex, simSteps, speedMultiplier, spawnExplosion, triggerKamikazeFlash, triggerPasteFlash, t])
 
   useEffect(() => {
     if (!projectPath) return
@@ -1521,6 +1567,7 @@ function fmtBytes(bytes) {
 function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) {
   const { t } = useTranslation()
   const [scope, setScope] = useState(activeChapter ? 'chapter' : 'book')
+  const [format, setFormat] = useState('flptm')
   const [mode, setMode] = useState('replay')
   const [exporting, setExporting] = useState(false)
   const [statusMsg, setStatusMsg] = useState(null)
@@ -1556,6 +1603,7 @@ function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) 
         project_path: projectPath,
         chapter_id: scope === 'chapter' && activeChapter ? activeChapter.id : null,
         mode,
+        format,
         defaultName: baseName,
       })
       if (res?.status === 'ok') {
@@ -1576,7 +1624,7 @@ function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) 
     } finally {
       setExporting(false)
     }
-  }, [projectPath, projectName, activeChapter, scope, mode, exporting, t])
+  }, [projectPath, projectName, activeChapter, scope, format, mode, exporting, t])
 
   return (
     <div className="settings-modal-overlay" onClick={onClose}>
@@ -1651,6 +1699,54 @@ function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) 
           </div>
         </div>
 
+        {/* Output File Format */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>
+            {t('pentimento.exportFormat', 'Output File')}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            {[
+              {
+                id: 'flptm',
+                title: t('pentimento.exportFmtFlptm', '.flptm Package'),
+                desc: t('pentimento.exportFmtFlptmDesc', 'Compact replay file for FleshNote'),
+              },
+              {
+                id: 'html',
+                title: t('pentimento.exportFmtHtml', 'Standalone .html'),
+                desc: t('pentimento.exportFmtHtmlDesc', 'Offline web page — plays in any browser'),
+              },
+            ].map((fmt) => {
+              const active = format === fmt.id
+              return (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => setFormat(fmt.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '9px 10px',
+                    borderRadius: 4,
+                    cursor: 'pointer',
+                    background: active ? 'rgba(217, 151, 63, 0.14)' : 'transparent',
+                    border: `1px solid ${active ? 'var(--accent-amber)' : 'var(--border-subtle)'}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                  }}
+                >
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 600, color: active ? 'var(--accent-amber)' : 'var(--text-primary)' }}>
+                    {fmt.title}
+                  </div>
+                  <div style={{ fontSize: 11, lineHeight: 1.35, color: 'var(--text-secondary)' }}>
+                    {fmt.desc}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         {/* Mode */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>
@@ -1703,7 +1799,11 @@ function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) 
             {t('pentimento.close', 'Close')}
           </button>
           <button className="import-btn" onClick={handleExport} disabled={exporting}>
-            {exporting ? t('pentimento.exporting', 'Exporting…') : t('pentimento.exportBtn', 'Export .flptm')}
+            {exporting
+              ? t('pentimento.exporting', 'Exporting…')
+              : format === 'html'
+                ? t('pentimento.exportBtnHtml', 'Export .html')
+                : t('pentimento.exportBtn', 'Export .flptm')}
           </button>
         </div>
       </div>

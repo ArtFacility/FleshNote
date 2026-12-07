@@ -159,6 +159,7 @@ class ExportFlptmRequest(BaseModel):
     dest_path: str
     chapter_id: Optional[str] = None
     mode: str = "replay"     # 'replay' | 'censored' | 'verifiable'
+    format: str = "flptm"    # 'flptm' | 'html'
 
 
 class InspectFlptmRequest(BaseModel):
@@ -1061,7 +1062,7 @@ def storage(req: ProjectScoped):
 
 @router.post("/api/project/pentimento/export-flptm")
 def export_flptm_route(req: ExportFlptmRequest):
-    """Export one chapter or the full book as a compact .flptm replay package."""
+    """Export one chapter or the full book as a compact .flptm replay package or standalone .html."""
     import flptm
     try:
         return flptm.export_flptm(
@@ -1069,6 +1070,7 @@ def export_flptm_route(req: ExportFlptmRequest):
             dest_path=req.dest_path,
             chapter_id=req.chapter_id,
             mode=req.mode,
+            export_format=req.format,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
