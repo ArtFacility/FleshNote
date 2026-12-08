@@ -11,6 +11,16 @@ function fmtDate(iso) {
 }
 
 function modeBadge(mode, t) {
+  if (mode === 'censored_verifiable') {
+    return {
+      label: t('pentimento.flptmModeCensoredVerifiable', 'Censored + Receipts'),
+      style: {
+        background: 'rgba(63, 160, 147, 0.14)',
+        border: '1px solid rgba(217, 151, 63, 0.45)',
+        color: '#78d4c6',
+      },
+    }
+  }
   if (mode === 'censored') {
     return {
       label: t('pentimento.flptmModeCensored', 'Censored Runes'),
@@ -75,7 +85,7 @@ export default function ReplayHome({ onOpenFlptm }) {
       chapterCount: payload?.chapters?.length || 0,
       sessions: payload?.book?.totals?.sessions || 0,
       wordsFinal: payload?.book?.totals?.words_final || 0,
-      mode: payload?.redacted ? 'censored' : (payload?.mode || 'replay'),
+      mode: payload?.mode || (payload?.redacted ? 'censored' : 'replay'),
       lastOpened: new Date().toISOString(),
     }
     const next = [entry, ...recents.filter((r) => r.path !== filePath)].slice(0, MAX_RECENT_REPLAYS)
@@ -84,7 +94,7 @@ export default function ReplayHome({ onOpenFlptm }) {
 
   const openBytes = async (bytes, fileName, diskPath = null) => {
     const payload = await decodeFlptm(bytes)
-    const verification = payload.mode === 'verifiable'
+    const verification = (payload.mode === 'verifiable' || payload.mode === 'censored_verifiable')
       ? await verifyFlptmPayload(payload)
       : null
     if (diskPath) recordRecent(diskPath, fileName, payload)

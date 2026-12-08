@@ -5,12 +5,14 @@ Binary envelope:
   6-byte magic header: b"FLPTM\\x01"
   followed by gzip-compressed UTF-8 JSON (v: 1).
 
-Three export modes:
-  - "replay"     : Lossless delta-framed visual replay, WPM traces, focus flags, Kamikaze bursts.
-  - "censored"   : Non-final draft prose / cut words / pin labels replaced with Old Hungarian
-                   runes (U+10C80..U+10CB2) at export time so scrapped text never leaves disk.
-  - "verifiable" : Full Replay + compact columnar ops + server receipts so SHA-256 chain
-                   hashes recompute and verify without needing fleshnote.db.
+Three base export modes (plus combined privacy + receipts):
+  - "replay"              : Lossless delta-framed visual replay, WPM traces, focus flags, Kamikaze bursts.
+  - "censored"            : Non-final draft prose / cut words / pin labels replaced with Old Hungarian
+                            runes (U+10C80..U+10CB2) at export time so scrapped text never leaves disk.
+  - "verifiable"          : Full Replay + compact columnar ops + server receipts so SHA-256 chain
+                            hashes recompute and verify without needing fleshnote.db.
+  - "censored_verifiable" : Censored Runes + sealed session hashes & server/TSA receipts (raw ops
+                            omitted so scrapped drafts never leave the machine).
 """
 
 from __future__ import annotations
@@ -44,8 +46,9 @@ from project_io import safe_md_path
 MAGIC = b"FLPTM\x01"
 FORMAT_VERSION = 1
 EXPORT_FORMATS = ("flptm", "html")
-MODES = ("replay", "censored", "verifiable")
+MODES = ("replay", "censored", "verifiable", "censored_verifiable")
 MAX_FLPTM_JSON_BYTES = 128 * 1024 * 1024  # 128 MB decompressed safety cap
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 OP_TYPES = ("insert", "delete", "paste", "pause", MERGE_OP, RESTORE_OP, FIND_REPLACE_OP)
 OP_CODE = {name: i for i, name in enumerate(OP_TYPES)}
@@ -497,9 +500,67 @@ def reconstruct_chapter_frames(chapter: Dict[str, Any]) -> List[List[str]]:
     return expanded
 
 
+def _verify_receipts_only(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Verify sealed session hashes & server/TSA receipt bindings for 'censored_verifiable' payloads."""
+    verified = 0
+    anchored_receipts = 0
+    total_receipts = 0
+    issues: List[str] = []
+
+    for ch in payload.get("chapters") or []:
+        cid = ch.get("id")
+        proof = ch.get("proof")
+        if not isinstance(proof, dict) or not isinstance(proof.get("receipts"), list):
+            issues.append(f"chapter {cid}: missing proof receipts")
+            continue
+        sessions = ch.get("sessions") or []
+        sess_by_id = {s.get("id"): s for s in sessions if s.get("id")}
+
+        for s in sessions:
+            sid = s.get("id")
+            shash = s.get("h")
+            if not shash:
+                continue
+            if not isinstance(shash, str) or not _HEX64_RE.match(shash):
+                issues.append(f"chapter {cid} session {sid}: invalid session hash format")
+                continue
+            ph = s.get("ph")
+            if ph is not None and (not isinstance(ph, str) or not _HEX64_RE.match(ph)):
+                issues.append(f"chapter {cid} session {sid}: invalid previous hash format")
+                continue
+            verified += 1
+
+        for r in proof.get("receipts") or []:
+            if not isinstance(r, dict):
+                issues.append(f"chapter {cid}: malformed receipt entry")
+                continue
+            total_receipts += 1
+            if r.get("status") == "anchored":
+                anchored_receipts += 1
+            ref_s = sess_by_id.get(r.get("s"))
+            if not ref_s:
+                continue
+            if ref_s.get("h") and r.get("hash") != ref_s.get("h"):
+                issues.append(f"chapter {cid} receipt for {r.get('s')}: hash mismatch")
+            if r.get("prev") and ref_s.get("ph") and r.get("prev") != ref_s.get("ph"):
+                issues.append(f"chapter {cid} receipt for {r.get('s')}: prev hash mismatch")
+
+    return {
+        "ok": len(issues) == 0,
+        "verifiable": True,
+        "proof_kind": "receipts_only",
+        "verified_sessions": verified,
+        "anchored_receipts": anchored_receipts,
+        "total_receipts": total_receipts,
+        "issues": issues,
+    }
+
+
 def verify_flptm(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Verify SHA-256 session chains inside a 'verifiable' .flptm payload."""
+    """Verify SHA-256 session chains or receipt bindings inside a verifiable .flptm payload."""
     mode = payload.get("mode")
+    if mode == "censored_verifiable":
+        return _verify_receipts_only(payload)
     if mode != "verifiable":
         return {
             "ok": False,
@@ -562,6 +623,7 @@ def verify_flptm(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "ok": len(issues) == 0,
         "verifiable": True,
+        "proof_kind": "full",
         "verified_sessions": verified,
         "issues": issues,
     }
@@ -727,8 +789,12 @@ def _build_chapter_export(
                     ranges.append([li, li])
             rf["pf"] = ranges
 
+    is_censored = mode in ("censored", "censored_verifiable")
+    include_ops = mode == "verifiable"
+    include_receipts = mode in ("verifiable", "censored_verifiable")
+
     # Redact historical frames if censored mode (keep final frame unredacted)
-    if mode == "censored" and len(raw_frames) > 1:
+    if is_censored and len(raw_frames) > 1:
         for fi in range(len(raw_frames) - 1):
             raw_frames[fi]["lines"] = censor_paras_against_final(
                 raw_frames[fi]["lines"], final_para_set, final_word_set, salt
@@ -743,7 +809,7 @@ def _build_chapter_export(
             fobj["s"] = sess_alias[eff_sid]
         if rf["device_id"] and rf["device_id"] in device_aliases:
             fobj["dev"] = device_aliases[rf["device_id"]]
-        if rf["label"] and mode != "censored":
+        if rf["label"] and not is_censored:
             fobj["l"] = rf["label"]
         if rf.get("pf"):
             fobj["pf"] = rf["pf"]
@@ -820,7 +886,7 @@ def _build_chapter_export(
                         fp = parse_find_replace_payload(o["text_content"]) or {}
                         q = fp.get("query") or ""
                         rep = fp.get("replacement") or ""
-                        if mode == "censored":
+                        if is_censored:
                             if q and q.lower() not in final_text.lower():
                                 q = censor_text_to_runes(q, final_word_set, salt)
                             if rep and rep.lower() not in final_text.lower():
@@ -876,7 +942,7 @@ def _build_chapter_export(
             bursts = []
             for p_i in sorted(kami_by_para):
                 txt = " ".join(kami_by_para[p_i])
-                if mode == "censored":
+                if is_censored:
                     txt = censor_text_to_runes(txt, final_word_set, salt)
                 bursts.append([p_i, txt])
             sobj["kb"] = bursts
@@ -888,7 +954,7 @@ def _build_chapter_export(
 
         sessions_out.append(sobj)
 
-        if mode == "verifiable":
+        if include_ops:
             t0_ms = _try_parse_utc_ms(s_ops[0]["timestamp"]) if s_ops else None
             if t0_ms is not None and _fmt_utc_ms(t0_ms) != s_ops[0]["timestamp"]:
                 t0_ms = None
@@ -926,7 +992,7 @@ def _build_chapter_export(
         "frames": frames_out,
     }
 
-    if mode == "verifiable":
+    if include_receipts:
         cur.execute(
             "SELECT session_id, kind, anchored_hash, previous_hash, client_time, "
             "       server_time, server_signature, key_id, status, tsa_token "
@@ -945,7 +1011,10 @@ def _build_chapter_export(
             "status": r["status"],
             "tsa_token": r["tsa_token"],
         } for r in cur.fetchall()]
-        ch_obj["proof"] = {"ops": proof_ops, "receipts": receipts_out}
+        if include_ops:
+            ch_obj["proof"] = {"ops": proof_ops, "receipts": receipts_out}
+        else:
+            ch_obj["proof"] = {"kind": "receipts_only", "receipts": receipts_out}
 
     ch_stats = {
         "sessions": len(sessions_out),
@@ -969,7 +1038,7 @@ def export_flptm(
     """Build (and optionally write) a .flptm v1 replay package or standalone .html for one chapter, selected chapters, or the whole book."""
     mode_norm = (mode or "replay").strip().lower()
     if mode_norm not in MODES:
-        raise ValueError(f"Unsupported .flptm mode: {mode!r} (expected replay, censored, or verifiable)")
+        raise ValueError(f"Unsupported .flptm mode: {mode!r} (expected replay, censored, verifiable, or censored_verifiable)")
     fmt_norm = (export_format or "flptm").strip().lower()
     if fmt_norm not in EXPORT_FORMATS:
         raise ValueError(f"Unsupported .flptm export format: {export_format!r} (expected flptm or html)")
@@ -1058,10 +1127,11 @@ def export_flptm(
     finally:
         conn.close()
 
+    is_censored = mode_norm in ("censored", "censored_verifiable")
     payload: Dict[str, Any] = {
         "v": FORMAT_VERSION,
         "mode": mode_norm,
-        "redacted": mode_norm == "censored",
+        "redacted": is_censored,
         "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "book": {
             "title": title,
@@ -1094,7 +1164,7 @@ def export_flptm(
         "byte_size": len(out_bytes),
         "format": fmt_norm,
         "mode": mode_norm,
-        "redacted": mode_norm == "censored",
+        "redacted": is_censored,
         "chapters": totals["chapters"],
         "sessions": totals["sessions"],
         "frames": totals["frames"],

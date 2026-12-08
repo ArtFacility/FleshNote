@@ -270,6 +270,68 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   async function verifyFlptmPayload(payload) {
     const mode = payload && payload.mode;
+    if (mode === 'censored_verifiable') {
+      const hex64 = /^[0-9a-f]{64}$/;
+      let verifiedSessions = 0;
+      let totalSealedSessions = 0;
+      let anchoredReceipts = 0;
+      let totalReceipts = 0;
+      const issues = [];
+
+      for (const ch of payload.chapters || []) {
+        const proof = ch && ch.proof;
+        if (!proof || typeof proof !== 'object' || !Array.isArray(proof.receipts)) {
+          issues.push('Chapter ' + ch.id + ': missing proof receipts');
+          continue;
+        }
+        const sessions = ch.sessions || [];
+        const sessById = {};
+        for (const s of sessions) {
+          if (s && s.id) sessById[s.id] = s;
+        }
+        for (const s of sessions) {
+          if (!s || !s.h) continue;
+          totalSealedSessions++;
+          if (typeof s.h !== 'string' || !hex64.test(s.h)) {
+            issues.push('Chapter ' + ch.id + ' session ' + s.id + ': invalid session hash format');
+            continue;
+          }
+          if (s.ph != null && (typeof s.ph !== 'string' || !hex64.test(s.ph))) {
+            issues.push('Chapter ' + ch.id + ' session ' + s.id + ': invalid previous hash format');
+            continue;
+          }
+          verifiedSessions++;
+        }
+        for (const r of proof.receipts) {
+          if (!r || typeof r !== 'object') {
+            issues.push('Chapter ' + ch.id + ': malformed receipt entry');
+            continue;
+          }
+          totalReceipts++;
+          if (r.status === 'anchored') anchoredReceipts++;
+          const refS = sessById[r.s];
+          if (!refS) continue;
+          if (refS.h && r.hash !== refS.h) {
+            issues.push('Chapter ' + ch.id + ' receipt for ' + r.s + ': hash mismatch');
+          }
+          if (r.prev && refS.ph && r.prev !== refS.ph) {
+            issues.push('Chapter ' + ch.id + ' receipt for ' + r.s + ': prev hash mismatch');
+          }
+        }
+      }
+
+      return {
+        ok: issues.length === 0,
+        verifiable: true,
+        proofKind: 'receipts_only',
+        verifiedSessions,
+        totalSealedSessions,
+        anchoredReceipts,
+        totalReceipts,
+        issues,
+      };
+    }
+
     if (mode !== 'verifiable') {
       return {
         ok: false,
@@ -331,6 +393,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     return {
       ok: issues.length === 0,
       verifiable: true,
+      proofKind: 'full',
       verifiedSessions,
       totalSealedSessions,
       anchoredReceipts,
@@ -1711,7 +1774,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (!el) throw new Error('Embedded .flptm payload element not found');
         this._rawBytes = decodeBase64ToBytes(el.textContent || '');
         this._payload = await decodeFlptm(this._rawBytes);
-        if (this._payload.mode === 'verifiable') {
+        if (this._payload.mode === 'verifiable' || this._payload.mode === 'censored_verifiable') {
           this._verification = await verifyFlptmPayload(this._payload);
         }
         this._loadChapter(0);
@@ -2142,6 +2205,20 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     _trustPillInfo() {
+      if (this._payload && this._payload.mode === 'censored_verifiable') {
+        const v = this._verification;
+        if (v && v.ok) {
+          const rec = v.anchoredReceipts > 0 ? (' · ' + v.anchoredReceipts + ' TSA') : '';
+          return {
+            text: '◈ Censored · ✓ ' + v.verifiedSessions + ' sealed' + rec,
+            style: 'background:rgba(63,160,147,0.14);border:1px solid rgba(217,151,63,0.48);color:#78d4c6;',
+          };
+        }
+        return {
+          text: '✗ Chain Verification Failed',
+          style: 'background:rgba(196,84,74,0.16);border:1px solid rgba(196,84,74,0.48);color:#f08a80;',
+        };
+      }
       if (this._payload && this._payload.redacted) {
         return {
           text: '◈ Censored Runes',

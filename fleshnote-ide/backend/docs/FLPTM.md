@@ -22,6 +22,7 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
 | `replay` | `false` | Full delta frames, focus flags, Kamikaze bursts, WPM trace, provenance tallies | Compact archival or full private sharing |
 | `censored` | `true` | Same timeline, except non-final prose, cut words, Kamikaze wipes, non-surviving find/replace queries, and manual pin labels are deterministically replaced with Old Hungarian runes (`U+10C80`–`U+10CB2`) using a discarded per-export random salt | Public sharing without leaking rough drafts, cut twists, or notes |
 | `verifiable` | `false` | `replay` + packed columnar `ops` + `server_receipts` | Offline SHA-256 chain & TSA receipt verification without `fleshnote.db` |
+| `censored_verifiable` | `true` | `censored` + sealed session hashes (`h`/`ph`) + `server_receipts` (`proof.kind: "receipts_only"`, raw `ops` omitted) | Public sharing with Old Hungarian rune redaction AND anchored server/TSA proof without leaking rough drafts |
 
 ---
 
@@ -30,7 +31,7 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
 ```json
 {
   "v": 1,
-  "mode": "replay | censored | verifiable",
+  "mode": "replay | censored | verifiable | censored_verifiable",
   "redacted": false,
   "created_at": "2026-12-05T12:00:00Z",
   "book": {
@@ -96,7 +97,8 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
   - Optional `pd` (on `sessions[]`): pasted word count for the session when paste ops exist.
 - **WPM Trace (`w`):** Delta-packed flat int array `[dp, dw_or_w, wpm, ...]`, unpacked sequentially (`p += dp; w = dp == 0 ? w + dw : dw`).
 - **Verifiable Proof (`chapter.proof`):**
-  - `ops[sessionAlias]`: `{ "t0_ms": int|null, "rows": [[dt_ms_or_iso, op_code, para, off, len, text, dur_ms, src_code], ...] }`. Timestamps whose millisecond integer round-trips identically to `%Y-%m-%dT%H:%M:%S.%fZ` (ms precision) store compact integer deltas; any other timestamp format stores the exact raw ISO string so `op_fingerprint` and `chain_hash` verify identically.
+  - In `verifiable` mode: `ops[sessionAlias]` stores `{ "t0_ms": int|null, "rows": [[dt_ms_or_iso, op_code, para, off, len, text, dur_ms, src_code], ...] }`. Timestamps whose millisecond integer round-trips identically to `%Y-%m-%dT%H:%M:%S.%fZ` (ms precision) store compact integer deltas; any other timestamp format stores the exact raw ISO string so `op_fingerprint` and `chain_hash` verify identically.
+  - In `censored_verifiable` mode: `kind` is `"receipts_only"` and `ops` is omitted so scrapped text never leaves the machine; sealed session hashes (`h`, `ph`) and `receipts` remain verifiable against TSA/server signatures.
   - `receipts`: `server_receipts` records (`s`, `kind`, `hash`, `prev`, `client_time`, `server_time`, `sig`, `key_id`, `status`, `tsa_token`).
 
 ---
@@ -105,7 +107,7 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
 
 1. All historical frames before the final frame replace non-surviving words (words not present in the final surviving chapter text) with deterministic Old Hungarian runes (`U+10C80`–`U+10CB2`), preserving character lengths, whitespace, and punctuation.
 2. Each export uses a fresh 16-byte cryptographic random salt (`os.urandom(16)`) that is never written into the file, preventing dictionary inversion of the rune mappings.
-3. Manual pin labels (`frames[].l`) and non-surviving `find_replace` queries/replacements are stripped/redacted, and `chapter.proof` is omitted.
+3. Manual pin labels (`frames[].l`) and non-surviving `find_replace` queries/replacements are stripped/redacted. In `censored` mode, `chapter.proof` is omitted; in `censored_verifiable` mode, `chapter.proof.ops` is omitted while `chapter.proof.receipts` is kept.
 4. `kb` (Kamikaze deleted bursts) runs through the same rune redaction against final words.
 
 ---

@@ -223,7 +223,13 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const metrics = useMemo(() => getBookMetrics(projectWordCount, trimKey), [projectWordCount, trimKey]);
   const isBookFormat = format === "pdf" || format === "docx";
   const isFlptm = format === "flptm";
-  const flptmMode = flptmCensored ? "censored" : flptmVerifiable ? "verifiable" : "replay";
+  const flptmMode = (flptmCensored && flptmVerifiable)
+    ? "censored_verifiable"
+    : flptmCensored
+      ? "censored"
+      : flptmVerifiable
+        ? "verifiable"
+        : "replay";
   const flptmExt = flptmStandaloneHtml ? "html" : "flptm";
   const autoTrimRecommended = bookReady && metrics.recommendedTrim !== trimKey;
 
@@ -404,6 +410,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     replay: t('pentimento.flptmModeReplay', "Compact Replay"),
     censored: t('pentimento.flptmModeCensored', "Censored Runes"),
     verifiable: t('pentimento.flptmModeVerifiable', "Verifiable Full"),
+    censored_verifiable: t('pentimento.flptmModeCensoredVerifiable', "Censored + Receipts"),
   };
   const flptmModeLabel = flptmModeLabels[flptmMode];
   const chapterSummaryLabel = !chapters || chapters.length <= 1
@@ -513,11 +520,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                       <input
                         type="checkbox"
                         checked={flptmCensored}
-                        onChange={(e) => {
-                          const next = e.target.checked;
-                          setFlptmCensored(next);
-                          if (next) setFlptmVerifiable(false);
-                        }}
+                        onChange={(e) => setFlptmCensored(e.target.checked)}
                         style={{ accentColor: "var(--accent-amber)", marginTop: 2, flexShrink: 0 }}
                       />
                       <div style={{ minWidth: 0 }}>
@@ -539,11 +542,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                       <input
                         type="checkbox"
                         checked={flptmVerifiable}
-                        onChange={(e) => {
-                          const next = e.target.checked;
-                          setFlptmVerifiable(next);
-                          if (next) setFlptmCensored(false);
-                        }}
+                        onChange={(e) => setFlptmVerifiable(e.target.checked)}
                         style={{ accentColor: "var(--accent-amber)", marginTop: 2, flexShrink: 0 }}
                       />
                       <div style={{ minWidth: 0 }}>
@@ -915,23 +914,27 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                         <span style={{ fontSize: 11, fontWeight: 600, ...mono, color: 'var(--text-primary)' }}>
                           {flptmModeLabel}
                         </span>
-                        {flptmCensored && (
-                          <span style={{ fontFamily: 'var(--font-runes)', fontSize: 14, color: 'var(--accent-amber)', letterSpacing: '0.12em' }}>
-                            𐲀𐲁𐲂𐲃
-                          </span>
-                        )}
-                        {flptmVerifiable && (
-                          <span style={{ fontSize: 10, ...mono, color: 'var(--accent-green)', border: '1px solid var(--accent-green)', padding: '1px 6px' }}>
-                            SHA-256
-                          </span>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                          {flptmCensored && (
+                            <span style={{ fontFamily: 'var(--font-runes)', fontSize: 14, color: 'var(--accent-amber)', letterSpacing: '0.12em' }}>
+                              𐲀𐲁𐲂𐲃
+                            </span>
+                          )}
+                          {flptmVerifiable && (
+                            <span style={{ fontSize: 10, ...mono, color: 'var(--accent-green)', border: '1px solid var(--accent-green)', padding: '1px 6px' }}>
+                              {flptmCensored ? 'SHA-256 · TSA' : 'SHA-256'}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 6 }}>
-                        {flptmCensored
-                          ? t('exportModal.flptmCensorDesc', "Scrapped paragraphs, earlier rewrites, and pin notes are replaced with runes so rough drafts never leave your machine.")
-                          : flptmVerifiable
-                            ? t('exportModal.flptmVerifiableDesc', "Bundles packed ops and TSA receipts so SHA-256 session chains verify independently.")
-                            : t('pentimento.flptmModeReplayDesc', "Full writing history with WPM pacing, focus flags, and Kamikaze bursts in the smallest shareable file.")}
+                        {(flptmCensored && flptmVerifiable)
+                          ? t('exportModal.flptmCensoredVerifiableDesc', "Scrapped drafts are replaced with Old Hungarian runes (no raw keystroke text exported), while sealed session hashes and server/TSA timestamp receipts remain bundled.")
+                          : flptmCensored
+                            ? t('exportModal.flptmCensorDesc', "Scrapped paragraphs, earlier rewrites, and pin notes are replaced with runes so rough drafts never leave your machine.")
+                            : flptmVerifiable
+                              ? t('exportModal.flptmVerifiableDesc', "Bundles packed ops and TSA receipts so SHA-256 session chains verify independently.")
+                              : t('pentimento.flptmModeReplayDesc', "Full writing history with WPM pacing, focus flags, and Kamikaze bursts in the smallest shareable file.")}
                       </div>
                     </div>
 
