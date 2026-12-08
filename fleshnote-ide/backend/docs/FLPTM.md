@@ -35,7 +35,7 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
   "created_at": "2026-12-05T12:00:00Z",
   "book": {
     "title": "Project Name",
-    "scope": "chapter | book",
+    "scope": "chapter | selection | book",
     "totals": {
       "chapters": 1,
       "sessions": 12,

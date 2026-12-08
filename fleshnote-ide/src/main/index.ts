@@ -1070,6 +1070,7 @@ app.whenReady().then(async () => {
         project_path: payload.project_path,
         dest_path: filePath,
         chapter_id: payload.chapter_id || null,
+        chapter_ids: Array.isArray(payload?.chapter_ids) ? payload.chapter_ids : null,
         mode: payload.mode || 'replay',
         format: ext
       })

@@ -63,6 +63,12 @@ function adj(hex, amount) {
 
 const fmtIn = (v) => `${Number(v.toFixed(3))}″`;
 
+function fmtBytes(n) {
+  if (!n || n < 1024) return `${n || 0} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 
 /* ============================================================
    CLOSED BOOK (cover sketch at the trim size, spine from the real page count)
@@ -182,6 +188,9 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
 
   const [contentMode, setContentMode] = useState("prose");
   const [format, setFormat] = useState("pdf");
+  const [flptmCensored, setFlptmCensored] = useState(false);
+  const [flptmVerifiable, setFlptmVerifiable] = useState(false);
+  const [flptmStandaloneHtml, setFlptmStandaloneHtml] = useState(false);
   const [trimKey, setTrimKey] = useState("standard");
   const [bookReady, setBookReady] = useState(true);
   const [showAdjust, setShowAdjust] = useState(false);
@@ -213,6 +222,9 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
 
   const metrics = useMemo(() => getBookMetrics(projectWordCount, trimKey), [projectWordCount, trimKey]);
   const isBookFormat = format === "pdf" || format === "docx";
+  const isFlptm = format === "flptm";
+  const flptmMode = flptmCensored ? "censored" : flptmVerifiable ? "verifiable" : "replay";
+  const flptmExt = flptmStandaloneHtml ? "html" : "flptm";
   const autoTrimRecommended = bookReady && metrics.recommendedTrim !== trimKey;
 
   // null means all chapters — only send an array for a subset
@@ -247,15 +259,57 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const printPayload = useMemo(() => ({ ...payload, format: "pdf", include_cover: format === "pdf" && bookReady && includeCover }), // eslint-disable-line react-hooks/exhaustive-deps
     [projectPath, contentMode, bookReady, trimKey, effectiveFontSize, effectiveGutter, metrics.outerIn, chapterIdsPayload, format, includeCover]);
 
-  const selectedTitles = useMemo(() => (chapters || [])
-    .filter((ch) => !selectedChapterIds || selectedChapterIds.has(ch.id))
-    .map((ch) => ch.title || `Chapter ${ch.chapter_number}`), [chapters, selectedChapterIds]);
+  const selectedChaptersList = useMemo(() => (chapters || [])
+    .filter((ch) => !selectedChapterIds || selectedChapterIds.has(ch.id)), [chapters, selectedChapterIds]);
+
+  const selectedWordCount = useMemo(
+    () => selectedChaptersList.reduce((acc, ch) => acc + (ch.word_count || 0), 0),
+    [selectedChaptersList]
+  );
+
+  const selectedTitles = useMemo(() => selectedChaptersList
+    .map((ch) => ch.title || `Chapter ${ch.chapter_number}`), [selectedChaptersList]);
 
   const handleExport = useCallback(async () => {
     if (noChaptersSelected) return;
     setExporting(true);
     setResult(null);
     try {
+      if (isFlptm) {
+        const slug = (s) => (s || 'fleshnote').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'fleshnote';
+        let baseName = `${slug(projectTitle)}_book_${flptmMode}`;
+        if (chapterIdsPayload) {
+          if (selectedChaptersList.length === 1) {
+            const ch = selectedChaptersList[0];
+            baseName = `${slug(projectTitle)}_${slug(ch.title || `ch${ch.chapter_number}`)}_${flptmMode}`;
+          } else {
+            baseName = `${slug(projectTitle)}_${selectedChaptersList.length}ch_${flptmMode}`;
+          }
+        }
+        const res = await window.api.pentimentoExportFlptm({
+          project_path: projectPath,
+          chapter_id: null,
+          chapter_ids: chapterIdsPayload,
+          mode: flptmMode,
+          format: flptmExt,
+          defaultName: baseName,
+        });
+        if (res?.status === 'cancelled') return;
+        if (res?.status === 'ok') {
+          setResult({
+            type: 'success',
+            filepath: res.path || '',
+            fallbackName: `${baseName}.${flptmExt}`,
+            message: t('exportModal.flptmSavedMeta', '{{size}} · {{sessions}} sessions', {
+              size: fmtBytes(res.byte_size),
+              sessions: res.sessions ?? 0,
+            }),
+          });
+        } else {
+          setResult({ type: 'error', message: res?.message || res?.detail || t('exportModal.exportFailed', 'The export failed.') });
+        }
+        return;
+      }
       const res = await window.api.exportProject(payload);
       if (res && res.status === 'success') {
         setResult({ type: res.warnings ? 'warning' : 'success', filepath: res.filepath, message: res.warnings || '' });
@@ -268,11 +322,11 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     } finally {
       setExporting(false);
     }
-  }, [payload, noChaptersSelected, t]);
+  }, [isFlptm, projectPath, projectTitle, chapterIdsPayload, selectedChaptersList, flptmMode, flptmExt, payload, noChaptersSelected, t]);
 
   // Reading preview (HTML, EPUB, Markdown, text), debounced; a newer request cancels an older one
   useEffect(() => {
-    if (!isOpen || isBookFormat || noChaptersSelected) return;
+    if (!isOpen || isBookFormat || isFlptm || noChaptersSelected) return;
     let active = true;
     const timer = setTimeout(async () => {
       setLoadingPreview(true);
@@ -286,7 +340,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
       }
     }, 400);
     return () => { active = false; clearTimeout(timer); };
-  }, [isOpen, isBookFormat, noChaptersSelected, payload]);
+  }, [isOpen, isBookFormat, isFlptm, noChaptersSelected, payload]);
 
   // Real pages (PDF and Word): the print document printed in memory
   useEffect(() => {
@@ -319,7 +373,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   }, [isOpen, projectPath]);
 
   // a finished export's message belongs to the settings it was made with
-  useEffect(() => { setResult((r) => (r && r.type === 'error' ? r : null)); }, [payload]);
+  useEffect(() => { setResult((r) => (r && r.type === 'error' ? r : null)); }, [payload, flptmMode, flptmStandaloneHtml]);
 
   const contentModes = {
     prose: {
@@ -343,7 +397,20 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     docx: t('exportModal.formatDocxDesc', "Word document with manuscript-standard styles. Ready for editors or further formatting."),
     pdf: t('exportModal.formatPdfDesc', "Print-ready PDF. Optimized page layout, proper margins, publication standard."),
     epub: t('exportModal.formatEpubDesc', "E-book format. Reflowable content for Kindle, Kobo, Apple Books."),
+    flptm: t('exportModal.formatFlptmDesc', "Portable Pentimento writing replay container. Share your drafting process, optionally censored with Old Hungarian runes or cryptographically verifiable."),
   };
+
+  const flptmModeLabels = {
+    replay: t('pentimento.flptmModeReplay', "Compact Replay"),
+    censored: t('pentimento.flptmModeCensored', "Censored Runes"),
+    verifiable: t('pentimento.flptmModeVerifiable', "Verifiable Full"),
+  };
+  const flptmModeLabel = flptmModeLabels[flptmMode];
+  const chapterSummaryLabel = !chapters || chapters.length <= 1
+    ? null
+    : (allChaptersSelected
+        ? t('exportModal.allChapters', 'All {{n}} chapters', { n: chapters.length })
+        : t('exportModal.someChapters', '{{n}} / {{total}} chapters', { n: selectedChapterIds?.size ?? 0, total: chapters.length }));
 
   if (!isOpen) return null;
 
@@ -355,9 +422,11 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     ? { top: trim.top, bottom: trim.bottom, inside: effectiveGutter, outside: metrics.outerIn }
     : { top: 1, bottom: 1, inside: 1, outside: 1 };
   const coverTab = { key: "cover", label: t('exportModal.coverTab', "Cover") };
-  const tabs = isBookFormat
-    ? [{ key: "pages", label: t('exportModal.pagesTab', "Pages") }, ...(bookReady ? [coverTab] : [])]
-    : [{ key: "preview", label: t('exportModal.previewTab', "Live Preview") }, ...(format === "epub" ? [coverTab] : [])];
+  const tabs = isFlptm
+    ? [{ key: "flptm", label: t('exportModal.flptmPreviewTab', "Replay Package") }]
+    : isBookFormat
+      ? [{ key: "pages", label: t('exportModal.pagesTab', "Pages") }, ...(bookReady ? [coverTab] : [])]
+      : [{ key: "preview", label: t('exportModal.previewTab', "Live Preview") }, ...(format === "epub" ? [coverTab] : [])];
   // the remembered tab, or the first one this format offers
   const activeTab = tabs.some((tab) => tab.key === view) ? view : tabs[0].key;
 
@@ -390,28 +459,127 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
             <div style={{ flex: 1, overflowY: 'auto', padding: '28px 32px' }}>
 
               <div style={{ marginBottom: 26 }}>
-                <SectionLabel>{t('exportModal.step1Title', "1 · What to include")}</SectionLabel>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {Object.entries(contentModes).map(([key, { label }]) => (
-                    <OptionButton key={key} selected={contentMode === key} onClick={() => setContentMode(key)} style={{ flex: 1 }}>
-                      <div style={{ fontSize: 12, fontWeight: 500 }}>{label}</div>
-                    </OptionButton>
-                  ))}
-                </div>
-                <div style={hint}>{contentModes[contentMode].line}</div>
-              </div>
-
-              <div style={{ marginBottom: 26 }}>
-                <SectionLabel>{t('exportModal.step2Title', "2 · Format")}</SectionLabel>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 6 }}>
+                <SectionLabel>{t('exportModal.stepFormatTitle', "1 · Format")}</SectionLabel>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
                   {["txt", "md", "html", "docx", "pdf", "epub"].map(f => (
                     <OptionButton key={f} selected={format === f} onClick={() => setFormat(f)}>
                       <div style={{ fontSize: 13, fontWeight: 600, ...mono }}>.{f}</div>
                     </OptionButton>
                   ))}
+                  <OptionButton
+                    selected={isFlptm}
+                    onClick={() => setFormat("flptm")}
+                    style={{ gridColumn: "span 2", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+                  >
+                    <span style={{ fontSize: 13, fontWeight: 600, ...mono }}>.flptm</span>
+                    <span style={{
+                      fontSize: 9,
+                      ...mono,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                      padding: "2px 6px",
+                      border: `1px solid ${isFlptm ? "var(--accent-amber)" : "var(--border-subtle)"}`,
+                      opacity: 0.85,
+                    }}>
+                      {t('exportModal.flptmTag', "Replay")}
+                    </span>
+                  </OptionButton>
                 </div>
                 <div style={hint}>{formatDescriptions[format]}</div>
               </div>
+
+              {!isFlptm ? (
+                <div style={{ marginBottom: 26 }}>
+                  <SectionLabel>{t('exportModal.stepContentTitle', "2 · What to include")}</SectionLabel>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {Object.entries(contentModes).map(([key, { label }]) => (
+                      <OptionButton key={key} selected={contentMode === key} onClick={() => setContentMode(key)} style={{ flex: 1 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500 }}>{label}</div>
+                      </OptionButton>
+                    ))}
+                  </div>
+                  <div style={hint}>{contentModes[contentMode].line}</div>
+                </div>
+              ) : (
+                <div style={{ marginBottom: 26 }}>
+                  <SectionLabel>{t('exportModal.stepFlptmOptionsTitle', "2 · Replay Options")}</SectionLabel>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <label style={{
+                      display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 12px",
+                      border: `1px solid ${flptmCensored ? "var(--accent-amber)" : "var(--border-subtle)"}`,
+                      background: flptmCensored ? "var(--accent-amber-dim)" : "var(--bg-surface)",
+                      cursor: "pointer", transition: "all 0.15s ease",
+                    }}>
+                      <input
+                        type="checkbox"
+                        checked={flptmCensored}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setFlptmCensored(next);
+                          if (next) setFlptmVerifiable(false);
+                        }}
+                        style={{ accentColor: "var(--accent-amber)", marginTop: 2, flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500, color: flptmCensored ? "var(--accent-amber)" : "var(--text-primary)" }}>
+                          {t('exportModal.flptmCensorLabel', "Censor non-final drafts (Old Hungarian runes)")}
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45, marginTop: 2 }}>
+                          {t('exportModal.flptmCensorDesc', "Scrapped paragraphs, earlier rewrites, and pin notes are replaced with runes so rough drafts never leave your machine.")}
+                        </div>
+                      </div>
+                    </label>
+
+                    <label style={{
+                      display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 12px",
+                      border: `1px solid ${flptmVerifiable ? "var(--accent-amber)" : "var(--border-subtle)"}`,
+                      background: flptmVerifiable ? "var(--accent-amber-dim)" : "var(--bg-surface)",
+                      cursor: "pointer", transition: "all 0.15s ease",
+                    }}>
+                      <input
+                        type="checkbox"
+                        checked={flptmVerifiable}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setFlptmVerifiable(next);
+                          if (next) setFlptmCensored(false);
+                        }}
+                        style={{ accentColor: "var(--accent-amber)", marginTop: 2, flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500, color: flptmVerifiable ? "var(--accent-amber)" : "var(--text-primary)" }}>
+                          {t('exportModal.flptmVerifiableLabel', "Include cryptographic proof (Verifiable)")}
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45, marginTop: 2 }}>
+                          {t('exportModal.flptmVerifiableDesc', "Bundles packed ops and TSA receipts so SHA-256 session chains verify independently.")}
+                        </div>
+                      </div>
+                    </label>
+
+                    <label style={{
+                      display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 12px",
+                      border: `1px solid ${flptmStandaloneHtml ? "var(--accent-amber)" : "var(--border-subtle)"}`,
+                      background: flptmStandaloneHtml ? "var(--accent-amber-dim)" : "var(--bg-surface)",
+                      cursor: "pointer", transition: "all 0.15s ease",
+                    }}>
+                      <input
+                        type="checkbox"
+                        checked={flptmStandaloneHtml}
+                        onChange={(e) => setFlptmStandaloneHtml(e.target.checked)}
+                        style={{ accentColor: "var(--accent-amber)", marginTop: 2, flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500, color: flptmStandaloneHtml ? "var(--accent-amber)" : "var(--text-primary)" }}>
+                          {t('exportModal.flptmStandaloneHtmlLabel', "Export as standalone offline .html file")}
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45, marginTop: 2 }}>
+                          {t('exportModal.flptmStandaloneHtmlDesc', "Self-contained web page with an embedded replay player — opens directly in any browser without FleshNote.")}
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              )}
 
               {chapters && chapters.length > 1 && (
                 <div style={{ marginBottom: 26 }}>
@@ -546,7 +714,13 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
             {/* pinned footer: what will be exported, the button, and the result */}
             <div style={{ flexShrink: 0, padding: '16px 32px 20px', borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-surface)' }}>
               <div style={{ fontSize: 11, ...mono, color: "var(--text-tertiary)", marginBottom: 10, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {[`.${format}`, layoutSummary, contentModes[contentMode].label].filter(Boolean).join(' · ')}
+                {isFlptm
+                  ? [
+                      flptmStandaloneHtml ? t('exportModal.flptmSummaryHtml', '.html (Standalone Replay)') : '.flptm',
+                      flptmModeLabel,
+                      chapterSummaryLabel,
+                    ].filter(Boolean).join(' · ')
+                  : [`.${format}`, layoutSummary, contentModes[contentMode].label].filter(Boolean).join(' · ')}
               </div>
               <button onClick={handleExport} disabled={exporting || noChaptersSelected} style={{
                 width: "100%", padding: "12px 24px", background: (exporting || noChaptersSelected) ? "var(--bg-elevated)" : "var(--accent-amber)",
@@ -554,15 +728,47 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                 fontSize: 12, fontWeight: 600, ...mono, cursor: (exporting || noChaptersSelected) ? "not-allowed" : "pointer",
                 transition: "all 0.15s ease", letterSpacing: "1px", textTransform: "uppercase"
               }}>
-                {exporting ? t('exportModal.exportingBtn', "Exporting…") : t('exportModal.exportBtn', "Export .{{format}}", { format })}
+                {exporting ? t('exportModal.exportingBtn', "Exporting…") : t('exportModal.exportBtn', "Export .{{format}}", { format: isFlptm ? flptmExt : format })}
               </button>
+              {isFlptm && (
+                <button
+                  type="button"
+                  disabled
+                  title={t('exportModal.publishFleshnoteOrgHint', 'Direct publishing of .flptm stories to the FleshNote web platform is coming in a future update.')}
+                  style={{
+                    width: "100%",
+                    marginTop: 8,
+                    padding: "9px 16px",
+                    background: "transparent",
+                    border: "1px dashed var(--border-subtle)",
+                    borderRadius: 0,
+                    color: "var(--text-tertiary)",
+                    fontSize: 11,
+                    ...mono,
+                    cursor: "not-allowed",
+                    opacity: 0.65,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="2" y1="12" x2="22" y2="12" />
+                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                  </svg>
+                  <span>{t('exportModal.publishFleshnoteOrg', "Publish on fleshnote.org (Sometime in the future)")}</span>
+                </button>
+              )}
               {result && (
                 <div role="status" style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 12, fontSize: 11, ...mono,
                   color: result.type === 'error' ? 'var(--accent-red)' : result.type === 'warning' ? 'var(--accent-amber)' : 'var(--accent-green)' }}>
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={result.filepath || result.message}>
                     {result.type === 'error'
                       ? result.message
-                      : t('exportModal.savedAs', "Saved {{name}}", { name: result.filepath.split(/[\\/]/).pop() }) + (result.message ? ` · ${result.message}` : '')}
+                      : t('exportModal.savedAs', "Saved {{name}}", { name: result.filepath ? result.filepath.split(/[\\/]/).pop() : (result.fallbackName || '') }) + (result.message ? ` · ${result.message}` : '')}
                   </span>
                   {result.filepath && (
                     <button onClick={() => window.api.showItemInFolder(result.filepath)} style={{ ...linkButton, color: 'var(--text-secondary)', textDecoration: 'underline', flexShrink: 0 }}>
@@ -648,6 +854,122 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                     <button className="xp-cover-edit" onClick={() => setEditingCover(true)}>
                       {cover ? t('exportModal.editCover', "Edit cover") : t('exportModal.designCover', "Design a cover")}
                     </button>
+                  </div>
+                </>
+              )}
+
+              {activeTab === 'flptm' && (
+                <>
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', padding: '24px 26px', overflow: 'hidden', minHeight: 0, gap: 18 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 16 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 10, ...mono, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--accent-amber)' }}>
+                          {flptmStandaloneHtml ? 'FLESHNOTE · STANDALONE .HTML' : 'FLESHNOTE · .FLPTM'}
+                        </div>
+                        <div style={{ fontFamily: 'var(--font-serif)', fontSize: 22, fontWeight: 600, color: 'var(--text-primary)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {projectTitle}
+                        </div>
+                        {authorName && (
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{authorName}</div>
+                        )}
+                      </div>
+                      <div style={{ textAlign: 'end', flexShrink: 0 }}>
+                        <div style={{ fontSize: 10, ...mono, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-tertiary)' }}>
+                          {t('exportModal.flptmOutputLabel', 'Output')}
+                        </div>
+                        <div style={{ fontSize: 13, fontWeight: 600, ...mono, color: 'var(--accent-amber)', marginTop: 2 }}>
+                          .{flptmExt}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                      <div style={{ padding: '10px 12px', border: '1px solid var(--border-subtle)', background: 'var(--bg-deep)' }}>
+                        <div style={{ fontSize: 9, ...mono, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-tertiary)' }}>
+                          {t('exportModal.flptmStatChapters', 'Chapters')}
+                        </div>
+                        <div style={{ fontSize: 16, fontWeight: 600, ...mono, color: 'var(--text-primary)', marginTop: 4 }}>
+                          {selectedChaptersList.length} / {chapterCount}
+                        </div>
+                      </div>
+                      <div style={{ padding: '10px 12px', border: '1px solid var(--border-subtle)', background: 'var(--bg-deep)' }}>
+                        <div style={{ fontSize: 9, ...mono, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-tertiary)' }}>
+                          {t('exportModal.flptmStatWords', 'Final Words')}
+                        </div>
+                        <div style={{ fontSize: 16, fontWeight: 600, ...mono, color: 'var(--text-primary)', marginTop: 4 }}>
+                          {selectedWordCount.toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ padding: '10px 12px', border: '1px solid var(--border-subtle)', background: 'var(--bg-deep)' }}>
+                        <div style={{ fontSize: 9, ...mono, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-tertiary)' }}>
+                          {t('exportModal.flptmStatMode', 'Mode')}
+                        </div>
+                        <div style={{ fontSize: 12, fontWeight: 600, ...mono, color: 'var(--accent-amber)', marginTop: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {flptmModeLabel}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ padding: '12px 14px', border: '1px solid var(--border-subtle)', background: 'var(--bg-deep)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, ...mono, color: 'var(--text-primary)' }}>
+                          {flptmModeLabel}
+                        </span>
+                        {flptmCensored && (
+                          <span style={{ fontFamily: 'var(--font-runes)', fontSize: 14, color: 'var(--accent-amber)', letterSpacing: '0.12em' }}>
+                            𐲀𐲁𐲂𐲃
+                          </span>
+                        )}
+                        {flptmVerifiable && (
+                          <span style={{ fontSize: 10, ...mono, color: 'var(--accent-green)', border: '1px solid var(--accent-green)', padding: '1px 6px' }}>
+                            SHA-256
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 6 }}>
+                        {flptmCensored
+                          ? t('exportModal.flptmCensorDesc', "Scrapped paragraphs, earlier rewrites, and pin notes are replaced with runes so rough drafts never leave your machine.")
+                          : flptmVerifiable
+                            ? t('exportModal.flptmVerifiableDesc', "Bundles packed ops and TSA receipts so SHA-256 session chains verify independently.")
+                            : t('pentimento.flptmModeReplayDesc', "Full writing history with WPM pacing, focus flags, and Kamikaze bursts in the smallest shareable file.")}
+                      </div>
+                    </div>
+
+                    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', border: '1px solid var(--border-subtle)', background: 'var(--bg-deep)' }}>
+                      <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border-subtle)', fontSize: 10, ...mono, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-tertiary)' }}>
+                        {t('exportModal.flptmIncludedChapters', 'Included Chapters')}
+                      </div>
+                      <div style={{ flex: 1, overflowY: 'auto' }}>
+                        {selectedChaptersList.length === 0 ? (
+                          <div style={{ padding: 16, fontSize: 12, color: 'var(--accent-red)', ...mono }}>
+                            {t('exportModal.noChaptersWarning', "⚠ Select at least one chapter to export.")}
+                          </div>
+                        ) : (
+                          selectedChaptersList.map((ch, idx) => (
+                            <div key={ch.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderBottom: '1px solid var(--border-subtle)' }}>
+                              <span style={{ fontSize: 10, ...mono, color: 'var(--text-tertiary)', width: 24, flexShrink: 0 }}>
+                                {String(idx + 1).padStart(2, '0')}
+                              </span>
+                              <span style={{ fontSize: 12, color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {ch.title || `Chapter ${ch.chapter_number}`}
+                              </span>
+                              {ch.word_count > 0 && (
+                                <span style={{ fontSize: 10, ...mono, color: 'var(--text-tertiary)', flexShrink: 0 }}>
+                                  {ch.word_count.toLocaleString()}w
+                                </span>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="xp-specs">
+                    <span>
+                      {flptmStandaloneHtml
+                        ? t('exportModal.flptmSpecHtml', 'Self-contained offline player · opens in any modern browser')
+                        : t('exportModal.flptmSpecPackage', 'Playable in FleshNote Homepage Replay and future fleshnote.org submissions')}
+                    </span>
                   </div>
                 </>
               )}

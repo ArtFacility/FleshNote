@@ -964,8 +964,9 @@ def export_flptm(
     chapter_id: Optional[str] = None,
     mode: str = "replay",
     export_format: str = "flptm",
+    chapter_ids: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
-    """Build (and optionally write) a .flptm v1 replay package or standalone .html for one chapter or the whole book."""
+    """Build (and optionally write) a .flptm v1 replay package or standalone .html for one chapter, selected chapters, or the whole book."""
     mode_norm = (mode or "replay").strip().lower()
     if mode_norm not in MODES:
         raise ValueError(f"Unsupported .flptm mode: {mode!r} (expected replay, censored, or verifiable)")
@@ -998,12 +999,27 @@ def export_flptm(
             chap_rows = cur.fetchall()
             if not chap_rows:
                 raise FileNotFoundError(f"Chapter {chapter_id} not found")
+            scope = "chapter"
         else:
             cur.execute(
                 "SELECT id, chapter_number, title, md_filename, word_count "
                 "FROM chapters WHERE deleted=0 ORDER BY chapter_number ASC, id ASC"
             )
-            chap_rows = cur.fetchall()
+            all_rows = cur.fetchall()
+            if chapter_ids is not None:
+                wanted = {str(c) for c in chapter_ids}
+                chap_rows = [r for r in all_rows if str(r["id"]) in wanted]
+                if not chap_rows:
+                    raise ValueError("No matching chapters selected for export")
+                if len(chap_rows) == 1 and len(all_rows) > 1:
+                    scope = "chapter"
+                elif len(chap_rows) < len(all_rows):
+                    scope = "selection"
+                else:
+                    scope = "book"
+            else:
+                chap_rows = all_rows
+                scope = "book"
 
         dir_map = device_directory(cur)
         # Ensure current device is included even if only live frames exist
@@ -1049,7 +1065,7 @@ def export_flptm(
         "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "book": {
             "title": title,
-            "scope": "chapter" if chapter_id is not None else "book",
+            "scope": scope,
             "totals": totals,
         },
         "devices": devices_out,
