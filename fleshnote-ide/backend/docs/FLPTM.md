@@ -71,7 +71,7 @@ Readers (`backend/flptm.py` and `src/renderer/src/utils/flptmFormat.js`) also ac
           "ph": "<prev_sha256_or_null>",
           "w": [0, 0, 72, 0, 1, 78],
           "src": { "0": [120, 0, 0] },
-          "kb": [[0, "lost words"]],
+          "kb": [[0, "lost words", 18]],
           "kd": 2
         }
       ],

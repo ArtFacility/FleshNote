@@ -157,7 +157,7 @@ class FlptmTests(unittest.TestCase):
         self.assertEqual(s2_meta["fc"], "punishing")
         self.assertTrue(s2_meta["ok"])
         self.assertEqual(s2_meta["kd"], 1)
-        self.assertEqual(s2_meta["kb"], [[0, "DOOMED_KAMIKAZE"]])
+        self.assertEqual(s2_meta["kb"], [[0, "DOOMED_KAMIKAZE", 20]])
         self.assertEqual(flptm.unpack_wpm_trace(s2_meta["w"]), [[0, 0, 90], [0, 2, 110]])
 
     def test_censored_mode_redacts_all_scrapped_text_and_labels(self):
@@ -420,6 +420,35 @@ class FlptmTests(unittest.TestCase):
         payload["chapters"][0]["proof"]["receipts"][0]["hash"] = "0" * 64
         bad_report = flptm.verify_flptm(payload)
         self.assertFalse(bad_report["ok"])
+
+    def test_kamikaze_kb_preserves_offsets_rtl_order_and_separate_bursts(self):
+        s = pent.session_start(pent.SessionStart(
+            project_path=self.proj, chapter_id="2", focus_mode="kamikaze", focus_goal=50,
+        ))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T13:00:00Z", op_type="insert", para_index=0, char_offset=0, length=6, text_content="Alpha ", source="human"),
+                pent.Op(timestamp="2026-12-01T13:01:00Z", op_type="delete", para_index=0, char_offset=12, length=4, text_content="two", source="machine"),
+                pent.Op(timestamp="2026-12-01T13:01:02Z", op_type="delete", para_index=0, char_offset=6, length=4, text_content="one ", source="machine"),
+                pent.Op(timestamp="2026-12-01T13:02:00Z", op_type="insert", para_index=0, char_offset=6, length=7, text_content="middle ", source="human"),
+                pent.Op(timestamp="2026-12-01T13:03:00Z", op_type="delete", para_index=0, char_offset=13, length=5, text_content="later", source="machine"),
+                pent.Op(timestamp="2026-12-01T13:04:00Z", op_type="insert", para_index=0, char_offset=13, length=4, text_content="end.", source="human"),
+            ],
+        ))
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("Alpha middle end.")
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s["session_id"], focus_completed=True))
+
+        out_file = os.path.join(self.root, "ch2_kami_bursts.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_file, chapter_id="2", mode="replay")
+        with open(out_file, "rb") as f:
+            payload = flptm.decode_flptm(f.read())
+        kb = payload["chapters"][0]["sessions"][-1]["kb"]
+        self.assertEqual(kb, [[0, "one two", 6], [0, "later", 13]])
 
 
 if __name__ == "__main__":

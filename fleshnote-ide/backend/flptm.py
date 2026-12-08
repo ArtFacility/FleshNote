@@ -870,7 +870,8 @@ def _build_chapter_export(
 
         # Provenance tally + Kamikaze bursts + paste count + marker event + session stats
         src_tally: Dict[str, List[int]] = {}
-        kami_by_para: Dict[int, List[str]] = {}
+        kami_bursts: List[Dict[str, Any]] = []
+        active_kami: Optional[Dict[str, Any]] = None
         kami_del_words = 0
         pasted_words = 0
         marker_ev: Optional[Dict[str, Any]] = None
@@ -907,6 +908,9 @@ def _build_chapter_export(
                 dur = o["duration_ms"] or 0
                 total_time_ms += dur
                 if otype in ("insert", "paste"):
+                    if active_kami and active_kami["words"]:
+                        kami_bursts.append(active_kami)
+                    active_kami = None
                     typed_words += _word_count(o["text_content"])
                     n_ch = len(o["text_content"] or "") or (o["length"] or 0)
                     src = o["source"] or ("paste" if otype == "paste" else "human")
@@ -923,10 +927,26 @@ def _build_chapter_export(
                         toks = (o["text_content"] or "").strip().split()
                         kami_del_words += len(toks)
                         p_i = int(o["para_index"] or 0)
-                        bucket = kami_by_para.setdefault(p_i, [])
-                        for tok in toks:
-                            if len(bucket) < _KAMIKAZE_WORD_CAP_PER_PARA:
-                                bucket.append(tok)
+                        raw_off = o["char_offset"]
+                        off = int(raw_off) if raw_off is not None else None
+                        if active_kami and active_kami["para"] == p_i and active_kami["offset"] is not None and off is not None and off <= active_kami["offset"]:
+                            active_kami["words"] = (toks + active_kami["words"])[:_KAMIKAZE_WORD_CAP_PER_PARA]
+                            active_kami["offset"] = off
+                        else:
+                            if active_kami and active_kami["words"]:
+                                kami_bursts.append(active_kami)
+                            active_kami = {
+                                "para": p_i,
+                                "offset": off,
+                                "words": toks[:_KAMIKAZE_WORD_CAP_PER_PARA],
+                            }
+                    else:
+                        if active_kami and active_kami["words"]:
+                            kami_bursts.append(active_kami)
+                        active_kami = None
+            if active_kami and active_kami["words"]:
+                kami_bursts.append(active_kami)
+                active_kami = None
         elif sr["summary_json"]:
             try:
                 tot = (json.loads(sr["summary_json"]) or {}).get("totals") or {}
@@ -938,13 +958,16 @@ def _build_chapter_export(
 
         if src_tally:
             sobj["src"] = src_tally
-        if kami_by_para:
+        if kami_bursts:
             bursts = []
-            for p_i in sorted(kami_by_para):
-                txt = " ".join(kami_by_para[p_i])
+            for b in kami_bursts:
+                txt = " ".join(b["words"])
                 if is_censored:
                     txt = censor_text_to_runes(txt, final_word_set, salt)
-                bursts.append([p_i, txt])
+                if b["offset"] is not None:
+                    bursts.append([b["para"], txt, b["offset"]])
+                else:
+                    bursts.append([b["para"], txt])
             sobj["kb"] = bursts
             sobj["kd"] = kami_del_words
         if pasted_words > 0:

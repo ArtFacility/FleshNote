@@ -11,6 +11,7 @@ import {
   collectInstantPasteBatch,
   applyPasteBatchToParas,
   deriveSrcTallies,
+  insCharFinalPositions,
   replayParents,
   resolveFrameSessionId,
 } from './pentimentoReplay.js'
@@ -264,4 +265,51 @@ test('collectInstantPasteBatch and applyPasteBatchToParas reveal multi-paragraph
     },
   ]
   assert.equal(collectInstantPasteBatch(mixedSteps, 0, 1), null)
+})
+
+test('applyKamikazeReplay Case B splices mid-session wipe at recorded char_offset before continued writing', () => {
+  const before = ''
+  const after = 'The rain fell softly across the silent valley.'
+  const { edits, addedText } = inlineChange(before, after)
+  const txSteps = [{ type: 'edit', kind: 'add', index: 0, edits, deletedWords: 0, _added: addedText, _before: before }]
+  const ops = [
+    { op_type: 'insert', source: 'human', para_index: 0, char_offset: 0, text_content: 'The rain fell softly ' },
+    { op_type: 'insert', source: 'human', para_index: 0, char_offset: 21, text_content: 'bad wolf' },
+    { op_type: 'delete', source: 'machine', para_index: 0, char_offset: 21, text_content: 'bad wolf' },
+    { op_type: 'insert', source: 'human', para_index: 0, char_offset: 21, text_content: 'across the silent valley.' },
+  ]
+  const { steps, kamikazeDeletedWords } = applyKamikazeReplay(txSteps, ops, [before], [0])
+  assert.equal(kamikazeDeletedWords, 2)
+  const stepEdits = steps[0].edits
+  const warnIdx = stepEdits.findIndex(e => e.type === 'kamikaze_warn')
+  const acrossIdx = stepEdits.findIndex(e => e.type === 'ins' && !e._transient && e.pos === 21 && e.ch === 'a')
+  assert.ok(warnIdx > 0 && acrossIdx > warnIdx, 'Kamikaze burst must occur before subsequent typing at offset 21')
+  assert.equal(applyEdits(before, stepEdits), after)
+
+  // All non-transient chars still map to exact final positions in `after`.
+  const finals = insCharFinalPositions(before, stepEdits)
+  assert.equal(finals.length, after.length)
+  assert.deepEqual(finals, Array.from({ length: after.length }, (_, i) => i))
+})
+
+test('applyKamikazeReplay coalesces consecutive RTL machine deletes in reading order at earliest offset', () => {
+  const before = 'Alpha '
+  const after = 'Alpha omega'
+  const { edits, addedText } = inlineChange(before, after)
+  const txSteps = [{ type: 'edit', kind: 'mod', index: 0, edits, deletedWords: 0, _added: addedText, _before: before }]
+  const ops = [
+    { op_type: 'insert', source: 'human', para_index: 0, char_offset: 6, text_content: 'first second third' },
+    { op_type: 'delete', source: 'machine', para_index: 0, char_offset: 19, text_content: 'third' },
+    { op_type: 'delete', source: 'machine', para_index: 0, char_offset: 12, text_content: 'second ' },
+    { op_type: 'delete', source: 'machine', para_index: 0, char_offset: 6, text_content: 'first ' },
+    { op_type: 'insert', source: 'human', para_index: 0, char_offset: 6, text_content: 'omega' },
+  ]
+  const { steps } = applyKamikazeReplay(txSteps, ops, [before], [0])
+  const stepEdits = steps[0].edits
+  const kDels = stepEdits.filter(e => e.type === 'kamikaze_del')
+  assert.deepEqual(kDels.map(e => e.word), ['third', 'second', 'first'])
+  const warnIdx = stepEdits.findIndex(e => e.type === 'kamikaze_warn')
+  const omegaIdx = stepEdits.findIndex(e => e.type === 'ins' && !e._transient && e.ch === 'o')
+  assert.ok(warnIdx >= 0 && omegaIdx > warnIdx)
+  assert.equal(applyEdits(before, stepEdits), after)
 })
