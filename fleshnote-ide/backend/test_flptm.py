@@ -359,6 +359,68 @@ class FlptmTests(unittest.TestCase):
             payload = flptm.decode_flptm(flptm_html.extract_flptm_bytes_from_html(f.read()))
         self.assertEqual([c["id"] for c in payload["chapters"]], ["2"])
 
+    def test_censored_verifiable_mode_redacts_drafts_and_verifies_receipts(self):
+        import flptm_html
+
+        conn = sqlite3.connect(os.path.join(self.proj, "fleshnote.db"))
+        row = conn.execute(
+            "SELECT id, session_hash, previous_session_hash FROM pentimento_sessions "
+            "WHERE chapter_id='1' ORDER BY session_num DESC LIMIT 1"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        s2_id, s2_hash, s2_prev = row
+        conn.execute(
+            "INSERT INTO server_receipts "
+            "(id, session_id, chapter_id, kind, anchored_hash, previous_hash, client_time, server_time, server_signature, key_id, status, tsa_token) "
+            "VALUES (?, ?, '1', 'seal', ?, ?, '2026-12-01T11:02:00Z', '2026-12-01T11:02:01Z', 'sig_ok', 'key1', 'anchored', 'tsa_tok')",
+            ("rcpt-1", s2_id, s2_hash, s2_prev),
+        )
+        conn.commit()
+        conn.close()
+
+        out_flptm = os.path.join(self.root, "ch1_cv.flptm")
+        res = flptm.export_flptm(self.proj, dest_path=out_flptm, chapter_id="1", mode="censored_verifiable")
+        self.assertEqual(res["mode"], "censored_verifiable")
+        self.assertTrue(res["redacted"])
+
+        with open(out_flptm, "rb") as f:
+            payload = flptm.decode_flptm(f.read())
+        self.assertEqual(payload["mode"], "censored_verifiable")
+        self.assertTrue(payload["redacted"])
+        raw_dump = json.dumps(payload)
+        self.assertNotIn("SECRET_TWIST_ALPHA", raw_dump)
+        self.assertNotIn("DOOMED_KAMIKAZE", raw_dump)
+        self.assertNotIn("PRIVATE_PIN_NOTE_XYZ", raw_dump)
+
+        ch1 = payload["chapters"][0]
+        self.assertEqual(ch1["proof"]["kind"], "receipts_only")
+        self.assertNotIn("ops", ch1["proof"])
+        self.assertEqual(len(ch1["proof"]["receipts"]), 1)
+
+        report = flptm.verify_flptm(payload)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["proof_kind"], "receipts_only")
+        self.assertEqual(report["verified_sessions"], 2)
+        self.assertEqual(report["anchored_receipts"], 1)
+
+        # Standalone HTML + inspect route round-trip
+        out_html = os.path.join(self.root, "ch1_cv.html")
+        flptm.export_flptm(self.proj, dest_path=out_html, chapter_id="1", mode="censored_verifiable", export_format="html")
+        with open(out_html, "r", encoding="utf-8") as f:
+            html_txt = f.read()
+        self.assertNotIn("SECRET_TWIST_ALPHA", html_txt)
+        html_payload = flptm.decode_flptm(flptm_html.extract_flptm_bytes_from_html(html_txt))
+        self.assertEqual(html_payload["mode"], "censored_verifiable")
+        self.assertTrue(flptm.verify_flptm(html_payload)["ok"])
+
+        inspect_res = pent.inspect_flptm_route(pent.InspectFlptmRequest(file_path=out_flptm))
+        self.assertTrue(inspect_res["verification"]["ok"])
+
+        # Tampered receipt hash must fail verification
+        payload["chapters"][0]["proof"]["receipts"][0]["hash"] = "0" * 64
+        bad_report = flptm.verify_flptm(payload)
+        self.assertFalse(bad_report["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

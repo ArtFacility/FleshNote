@@ -1588,6 +1588,11 @@ function ExportFlptmModal({ onClose, projectPath, projectName, activeChapter }) 
       title: t('pentimento.flptmModeVerifiable', 'Verifiable Full'),
       desc: t('pentimento.flptmModeVerifiableDesc', 'Includes packed ops and TSA receipts so SHA-256 chains verify without your project database.'),
     },
+    {
+      id: 'censored_verifiable',
+      title: t('pentimento.flptmModeCensoredVerifiable', 'Censored + Receipts'),
+      desc: t('pentimento.flptmModeCensoredVerifiableDesc', 'Redacts scrapped drafts with Old Hungarian runes while keeping sealed session hashes and TSA timestamp receipts (no raw ops exported).'),
+    },
   ]
 
   const handleExport = useCallback(async () => {

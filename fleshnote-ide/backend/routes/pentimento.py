@@ -159,7 +159,7 @@ class ExportFlptmRequest(BaseModel):
     dest_path: str
     chapter_id: Optional[str] = None
     chapter_ids: Optional[List[str | int]] = None
-    mode: str = "replay"     # 'replay' | 'censored' | 'verifiable'
+    mode: str = "replay"     # 'replay' | 'censored' | 'verifiable' | 'censored_verifiable'
     format: str = "flptm"    # 'flptm' | 'html'
 
 
@@ -1092,5 +1092,5 @@ def inspect_flptm_route(req: InspectFlptmRequest):
         payload = flptm.decode_flptm(blob)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid .flptm file: {e}")
-    verification = flptm.verify_flptm(payload) if payload.get("mode") == "verifiable" else None
+    verification = flptm.verify_flptm(payload) if payload.get("mode") in ("verifiable", "censored_verifiable") else None
     return {"status": "ok", "payload": payload, "verification": verification}

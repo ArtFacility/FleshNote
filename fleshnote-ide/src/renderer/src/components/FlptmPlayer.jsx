@@ -612,6 +612,22 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
   }, [eventStep])
 
   const trustPill = useMemo(() => {
+    if (payload?.mode === 'censored_verifiable') {
+      if (verification?.ok) {
+        const recText = verification.anchoredReceipts > 0 ? ` · ${verification.anchoredReceipts} TSA` : ''
+        return {
+          text: t('pentimento.flptmCensoredVerifiedPill', '◈ Censored · ✓ {{n}} sealed{{tsa}}', {
+            n: verification.verifiedSessions,
+            tsa: recText,
+          }),
+          style: { background: 'rgba(63, 160, 147, 0.14)', border: '1px solid rgba(217, 151, 63, 0.48)', color: '#78d4c6' },
+        }
+      }
+      return {
+        text: t('pentimento.flptmTamperedPill', '✗ Chain Verification Failed'),
+        style: { background: 'rgba(196, 84, 74, 0.16)', border: '1px solid rgba(196, 84, 74, 0.48)', color: '#f08a80' },
+      }
+    }
     if (payload?.redacted) {
       return {
         text: t('pentimento.flptmCensoredPill', '◈ Censored Runes'),

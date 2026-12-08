@@ -239,3 +239,40 @@ test('buildFlptmReplaySteps applies paste_banner and paste_ins from pf line rang
   }
   assert.deepEqual(paras, ['Intro:', 'First pasted line', 'Second pasted line'])
 })
+
+test('verifyFlptmPayload verifies censored_verifiable receipts_only payloads and detects receipt tamper', async () => {
+  const h1 = createHash('sha256').update('session-1').digest('hex')
+  const h2 = createHash('sha256').update('session-2').digest('hex')
+  const payload = {
+    v: 1,
+    mode: 'censored_verifiable',
+    redacted: true,
+    chapters: [{
+      id: '1',
+      num: 1,
+      title: 'Ch 1',
+      sessions: [
+        { id: 's0', n: 1, dev: 'd0', t0: '2026-12-01T10:00:00Z', h: h1, ph: null },
+        { id: 's1', n: 2, dev: 'd0', t0: '2026-12-01T11:00:00Z', h: h2, ph: h1 },
+      ],
+      frames: [{ k: 'live', p: -1, b: ['Final line'] }],
+      proof: {
+        kind: 'receipts_only',
+        receipts: [{ s: 's1', hash: h2, prev: h1, status: 'anchored' }],
+      },
+    }],
+  }
+
+  const ok = await verifyFlptmPayload(payload)
+  assert.equal(ok.ok, true)
+  assert.equal(ok.verifiable, true)
+  assert.equal(ok.proofKind, 'receipts_only')
+  assert.equal(ok.verifiedSessions, 2)
+  assert.equal(ok.anchoredReceipts, 1)
+  assert.deepEqual(ok.issues, [])
+
+  payload.chapters[0].proof.receipts[0].hash = 'f'.repeat(64)
+  const bad = await verifyFlptmPayload(payload)
+  assert.equal(bad.ok, false)
+  assert.equal(bad.issues.length, 1)
+})

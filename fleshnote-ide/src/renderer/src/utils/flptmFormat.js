@@ -176,6 +176,68 @@ async function sha256Hex(str) {
 
 export async function verifyFlptmPayload(payload) {
   const mode = payload?.mode
+  if (mode === 'censored_verifiable') {
+    const hex64 = /^[0-9a-f]{64}$/
+    let verifiedSessions = 0
+    let totalSealedSessions = 0
+    let anchoredReceipts = 0
+    let totalReceipts = 0
+    const issues = []
+
+    for (const ch of payload.chapters || []) {
+      const proof = ch?.proof
+      if (!proof || typeof proof !== 'object' || !Array.isArray(proof.receipts)) {
+        issues.push(`Chapter ${ch.id}: missing proof receipts`)
+        continue
+      }
+      const sessions = ch.sessions || []
+      const sessById = {}
+      for (const s of sessions) {
+        if (s?.id) sessById[s.id] = s
+      }
+      for (const s of sessions) {
+        if (!s?.h) continue
+        totalSealedSessions++
+        if (typeof s.h !== 'string' || !hex64.test(s.h)) {
+          issues.push(`Chapter ${ch.id} session ${s.id}: invalid session hash format`)
+          continue
+        }
+        if (s.ph != null && (typeof s.ph !== 'string' || !hex64.test(s.ph))) {
+          issues.push(`Chapter ${ch.id} session ${s.id}: invalid previous hash format`)
+          continue
+        }
+        verifiedSessions++
+      }
+      for (const r of proof.receipts) {
+        if (!r || typeof r !== 'object') {
+          issues.push(`Chapter ${ch.id}: malformed receipt entry`)
+          continue
+        }
+        totalReceipts++
+        if (r.status === 'anchored') anchoredReceipts++
+        const refS = sessById[r.s]
+        if (!refS) continue
+        if (refS.h && r.hash !== refS.h) {
+          issues.push(`Chapter ${ch.id} receipt for ${r.s}: hash mismatch`)
+        }
+        if (r.prev && refS.ph && r.prev !== refS.ph) {
+          issues.push(`Chapter ${ch.id} receipt for ${r.s}: prev hash mismatch`)
+        }
+      }
+    }
+
+    return {
+      ok: issues.length === 0,
+      verifiable: true,
+      proofKind: 'receipts_only',
+      verifiedSessions,
+      totalSealedSessions,
+      anchoredReceipts,
+      totalReceipts,
+      issues,
+    }
+  }
+
   if (mode !== 'verifiable') {
     return {
       ok: false,
@@ -247,6 +309,7 @@ export async function verifyFlptmPayload(payload) {
   return {
     ok: issues.length === 0,
     verifiable: true,
+    proofKind: 'full',
     verifiedSessions,
     totalSealedSessions,
     anchoredReceipts,
