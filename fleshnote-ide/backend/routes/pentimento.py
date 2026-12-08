@@ -158,6 +158,7 @@ class ExportFlptmRequest(BaseModel):
     project_path: str
     dest_path: str
     chapter_id: Optional[str] = None
+    chapter_ids: Optional[List[str | int]] = None
     mode: str = "replay"     # 'replay' | 'censored' | 'verifiable'
     format: str = "flptm"    # 'flptm' | 'html'
 
@@ -1071,6 +1072,7 @@ def export_flptm_route(req: ExportFlptmRequest):
             chapter_id=req.chapter_id,
             mode=req.mode,
             export_format=req.format,
+            chapter_ids=req.chapter_ids,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

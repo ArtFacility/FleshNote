@@ -319,6 +319,46 @@ class FlptmTests(unittest.TestCase):
         with open(route_html, "r", encoding="utf-8") as f:
             self.assertIn("<flptm-player", f.read())
 
+    def test_chapter_ids_subset_export_and_route(self):
+        import flptm_html
+
+        # Single chapter subset from a multi-chapter book -> scope 'chapter'
+        out_ch2 = os.path.join(self.root, "subset_ch2.flptm")
+        res = flptm.export_flptm(self.proj, dest_path=out_ch2, chapter_ids=["2"], mode="replay")
+        self.assertEqual(res["chapters"], 1)
+        with open(out_ch2, "rb") as f:
+            p2 = flptm.decode_flptm(f.read())
+        self.assertEqual(p2["book"]["scope"], "chapter")
+        self.assertEqual([c["id"] for c in p2["chapters"]], ["2"])
+
+        # All chapters selected explicitly -> scope 'book', ordered by chapter_number
+        out_all = os.path.join(self.root, "subset_all.flptm")
+        res_all = flptm.export_flptm(self.proj, dest_path=out_all, chapter_ids=["2", "1"], mode="replay")
+        self.assertEqual(res_all["chapters"], 2)
+        with open(out_all, "rb") as f:
+            pall = flptm.decode_flptm(f.read())
+        self.assertEqual(pall["book"]["scope"], "book")
+        self.assertEqual([c["id"] for c in pall["chapters"]], ["1", "2"])
+
+        # Empty chapter_ids -> ValueError
+        with self.assertRaises(ValueError):
+            flptm.export_flptm(self.proj, dest_path=os.path.join(self.root, "empty.flptm"), chapter_ids=[])
+
+        # Route with chapter_ids + standalone HTML
+        out_route = os.path.join(self.root, "subset_route.html")
+        rres = pent.export_flptm_route(pent.ExportFlptmRequest(
+            project_path=self.proj,
+            dest_path=out_route,
+            chapter_ids=["2"],
+            mode="censored",
+            format="html",
+        ))
+        self.assertEqual(rres["chapters"], 1)
+        self.assertEqual(rres["format"], "html")
+        with open(out_route, "r", encoding="utf-8") as f:
+            payload = flptm.decode_flptm(flptm_html.extract_flptm_bytes_from_html(f.read()))
+        self.assertEqual([c["id"] for c in payload["chapters"]], ["2"])
+
 
 if __name__ == "__main__":
     unittest.main()
