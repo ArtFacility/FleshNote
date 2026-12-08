@@ -808,6 +808,108 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     return { start, text: ordered.map(d => d.ch).join('') };
   }
 
+  function extractKamikazeBursts(sessionOps) {
+    const bursts = [];
+    let active = null;
+    const flush = () => {
+      if (active && active.words.length) bursts.push(active);
+      active = null;
+    };
+    for (const o of (sessionOps || [])) {
+      if (o.op_type === 'delete' && o.source === 'machine' && (o.text_content || '').trim()) {
+        const para = o.para_index || 0;
+        const hasOffset = typeof o.char_offset === 'number' && o.char_offset >= 0;
+        const off = hasOffset ? o.char_offset : null;
+        const toks = (o.text_content || '').trim().split(/\\s+/).filter(Boolean);
+        if (!toks.length) continue;
+        if (active && active.para === para && active.hasOffset && hasOffset && off <= active.offset) {
+          active.words = [...toks, ...active.words].slice(0, 25);
+          active.offset = off;
+        } else if (active && active.para === para && !active.hasOffset && !hasOffset) {
+          for (const tok of toks) if (active.words.length < 25) active.words.push(tok);
+        } else {
+          flush();
+          active = { para, offset: off, hasOffset, words: toks.slice(0, 25) };
+        }
+      } else if (o.op_type === 'insert' || o.op_type === 'paste' || (o.op_type === 'delete' && o.source !== 'machine')) {
+        flush();
+      }
+    }
+    flush();
+    return bursts;
+  }
+
+  function snapToWordBoundary(text, rawOffset) {
+    const target = Math.max(0, Math.min(text.length, rawOffset));
+    const isBoundary = (p) => p === 0 || p === text.length || /\\s/.test(text[p - 1]);
+    if (isBoundary(target)) return target;
+    for (let d = 1; d <= 16; d++) {
+      if (target - d >= 0 && isBoundary(target - d)) return target - d;
+      if (target + d <= text.length && isBoundary(target + d)) return target + d;
+    }
+    return target;
+  }
+
+  function buildKamikazeBurstEdits(curText, basePos, words) {
+    const left = curText.slice(0, basePos);
+    const right = curText.slice(basePos);
+    const prefix = left.length > 0 && !/\\s$/.test(left) ? ' ' : '';
+    const suffix = right.length > 0 && !/^\\s/.test(right) ? ' ' : '';
+    const burstText = prefix + words.join(' ') + suffix;
+    const edits = [];
+    for (let k = 0; k < burstText.length; k++) edits.push({ type: 'ins', pos: basePos + k, ch: burstText[k], _transient: true });
+    edits.push({ type: 'kamikaze_warn', delay: 450 });
+    edits.push(...splitDeletedSpanToKamikaze(basePos, burstText));
+    return edits;
+  }
+
+  function applyOneEditToStr(str, e) {
+    if (e.type === 'ins') return str.slice(0, e.pos) + e.ch + str.slice(e.pos);
+    if (e.type === 'paste_ins') return str.slice(0, e.pos) + e.text + str.slice(e.pos);
+    if (e.type === 'del') return str.slice(0, e.pos) + str.slice(e.pos + 1);
+    if (e.type === 'kamikaze_del') return str.slice(0, e.pos) + str.slice(e.pos + e.length);
+    return str;
+  }
+
+  function spliceKamikazeBurstsIntoEdits(beforeText, endText, edits, bursts) {
+    const positioned = [];
+    const trailing = [];
+    for (const b of bursts) {
+      if (typeof b.localOffset === 'number' && b.localOffset >= 0) {
+        positioned.push({ targetPos: snapToWordBoundary(endText, b.localOffset), words: b.words });
+      } else {
+        trailing.push(b);
+      }
+    }
+    positioned.sort((a, b) => a.targetPos - b.targetPos);
+    const out = [];
+    let cur = beforeText || '';
+    let pIdx = 0;
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i];
+      while (pIdx < positioned.length) {
+        const tp = positioned[pIdx].targetPos;
+        const ready = (tp === 0 && cur.length === 0) ||
+          (cur.length >= tp && (e.type === 'ins' || e.type === 'paste_ins') && e.pos >= tp);
+        if (!ready) break;
+        const pos = Math.min(tp, cur.length);
+        out.push(...buildKamikazeBurstEdits(cur, pos, positioned[pIdx].words));
+        pIdx++;
+      }
+      out.push(e);
+      cur = applyOneEditToStr(cur, e);
+    }
+    while (pIdx < positioned.length) {
+      const pos = Math.min(positioned[pIdx].targetPos, cur.length);
+      out.push(...buildKamikazeBurstEdits(cur, pos, positioned[pIdx].words));
+      pIdx++;
+    }
+    for (const b of trailing) {
+      out.push(...buildKamikazeBurstEdits(cur, cur.length, b.words));
+    }
+    return out;
+  }
+
   function applyKamikazeReplay(txSteps, sessionOps, currentParas, targetLineToBlock = []) {
     const machineDels = (sessionOps || []).filter(
       o => o.op_type === 'delete' && o.source === 'machine' && (o.text_content || '').trim()
@@ -852,34 +954,59 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       else if (st.kind === 'mod') endParas[st.index] = applyEdits(endParas[st.index] || '', st.edits);
       else if (st.kind === 'del') endParas.splice(st.index, 1);
     }
-    const blockToLastLine = new Map();
-    for (let li = 0; li < targetLineToBlock.length; li++) blockToLastLine.set(targetLineToBlock[li], li);
-    const maxLine = Math.max(0, endParas.length - 1);
-    const wordsByLine = new Map();
-    for (const o of machineDels) {
-      const rawBlock = o.para_index || 0;
-      const mapped = blockToLastLine.has(rawBlock) ? blockToLastLine.get(rawBlock) : rawBlock;
-      const lineIdx = Math.max(0, Math.min(maxLine, mapped));
-      const list = wordsByLine.get(lineIdx) || [];
-      const tokens = (o.text_content || '').trim().split(/\\s+/).filter(Boolean);
-      for (const tok of tokens) if (list.length < 25) list.push(tok);
-      if (list.length) wordsByLine.set(lineIdx, list);
+    const blockToLines = new Map();
+    for (let li = 0; li < targetLineToBlock.length; li++) {
+      const blk = targetLineToBlock[li];
+      const arr = blockToLines.get(blk) || [];
+      arr.push(li);
+      blockToLines.set(blk, arr);
     }
-    for (const [lineIdx, words] of wordsByLine) {
+    const maxLine = Math.max(0, endParas.length - 1);
+    const burstsByLine = new Map();
+    for (const b of extractKamikazeBursts(sessionOps)) {
+      let lineIdx;
+      let localOffset = b.offset;
+      const blockLines = blockToLines.get(b.para);
+      if (blockLines && blockLines.length) {
+        if (b.offset == null) {
+          lineIdx = Math.max(0, Math.min(maxLine, blockLines[blockLines.length - 1]));
+        } else {
+          let rem = b.offset;
+          lineIdx = blockLines[blockLines.length - 1];
+          for (const li of blockLines) {
+            const lineLen = (endParas[li] || '').length;
+            if (rem <= lineLen) { lineIdx = li; break; }
+            rem -= lineLen + 1;
+          }
+          lineIdx = Math.max(0, Math.min(maxLine, lineIdx));
+          localOffset = Math.max(0, rem);
+        }
+      } else {
+        lineIdx = Math.max(0, Math.min(maxLine, b.para));
+      }
+      const list = burstsByLine.get(lineIdx) || [];
+      list.push({ localOffset, words: b.words });
+      burstsByLine.set(lineIdx, list);
+    }
+    for (const [lineIdx, lineBursts] of burstsByLine) {
       const endText = endParas[lineIdx] || '';
-      const prefix = endText.length > 0 && !/\\s$/.test(endText) ? ' ' : '';
-      const burstText = prefix + words.join(' ');
-      const basePos = endText.length;
-      const burstEdits = [];
-      for (let k = 0; k < burstText.length; k++) burstEdits.push({ type: 'ins', pos: basePos + k, ch: burstText[k], _transient: true });
-      burstEdits.push({ type: 'kamikaze_warn', delay: 450 });
-      burstEdits.push(...splitDeletedSpanToKamikaze(basePos, burstText));
+      const totalWords = lineBursts.reduce((acc, b) => acc + b.words.length, 0);
       const existing = steps.find(st => st.type === 'edit' && (st.kind === 'mod' || st.kind === 'add') && st.index === lineIdx);
       if (existing) {
-        existing.edits.push(...burstEdits);
-        existing.deletedWords = (existing.deletedWords || 0) + words.length;
+        const beforeText = existing.kind === 'add' ? '' : (existing._before || '');
+        existing.edits = spliceKamikazeBurstsIntoEdits(beforeText, endText, existing.edits, lineBursts);
+        existing.deletedWords = (existing.deletedWords || 0) + totalWords;
       } else {
-        steps.push({ type: 'edit', kind: 'mod', index: lineIdx, edits: burstEdits, deletedWords: words.length, _added: '', _before: endText, _tally: null });
+        steps.push({
+          type: 'edit',
+          kind: 'mod',
+          index: lineIdx,
+          edits: spliceKamikazeBurstsIntoEdits(endText, endText, [], lineBursts),
+          deletedWords: totalWords,
+          _added: '',
+          _before: endText,
+          _tally: null,
+        });
       }
     }
     return { steps, kamikazeDeletedWords };
@@ -1252,9 +1379,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         continue;
       }
 
-      const kamiOps = (!isStart && sess && sess.fm === 'kamikaze' && Array.isArray(sess.kb))
-        ? sess.kb.map(([para, text]) => ({ op_type: 'delete', source: 'machine', para_index: para, text_content: text }))
-        : [];
+      const kamiOps = [];
+      if (!isStart && sess && sess.fm === 'kamikaze' && Array.isArray(sess.kb)) {
+        sess.kb.forEach((entry, kIdx) => {
+          if (kIdx > 0) kamiOps.push({ op_type: 'insert', source: 'human', text_content: '' });
+          const [para, text, off] = entry;
+          const op = { op_type: 'delete', source: 'machine', para_index: para, text_content: text };
+          if (typeof off === 'number' && off >= 0) op.char_offset = off;
+          kamiOps.push(op);
+        });
+      }
 
       if (!fr.sessionAlias && !isMerge && currentParas.join('\\n') === fr.paras.join('\\n')) continue;
       if (fr.kind === 'live' && kamiOps.length === 0 && currentParas.join('\\n') === fr.paras.join('\\n')) continue;

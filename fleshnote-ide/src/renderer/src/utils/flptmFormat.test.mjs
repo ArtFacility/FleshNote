@@ -276,3 +276,53 @@ test('verifyFlptmPayload verifies censored_verifiable receipts_only payloads and
   assert.equal(bad.ok, false)
   assert.equal(bad.issues.length, 1)
 })
+
+test('buildFlptmReplaySteps places kb burst with char_offset mid-paragraph before continued typing', () => {
+  const payload = {
+    v: 1,
+    mode: 'replay',
+    redacted: false,
+    devices: { d0: { kind: 'desktop', ordinal: 1 } },
+    chapters: [{
+      id: '1',
+      num: 1,
+      title: 'Ch 1',
+      sessions: [
+        {
+          id: 's0',
+          n: 1,
+          dev: 'd0',
+          t0: '2026-12-01T10:00:00Z',
+          fm: 'kamikaze',
+          fc: 'punishing',
+          fg: 50,
+          ok: true,
+          kb: [[0, 'doomed words', 6]],
+          kd: 2,
+        },
+      ],
+      frames: [
+        { k: 'session', p: -1, s: 's0', dev: 'd0', b: [''] },
+        { k: 'session', p: 0, s: 's0', dev: 'd0', d: [['-', 1], ['+', 'Hello bright world.']] },
+      ],
+    }],
+  }
+
+  const { steps } = buildFlptmReplaySteps(payload, 0)
+  const editStep = steps.find(st => st.type === 'edit' && st.edits?.some(e => e.type === 'kamikaze_warn'))
+  assert.ok(editStep)
+  const warnIdx = editStep.edits.findIndex(e => e.type === 'kamikaze_warn')
+  const brightIdx = editStep.edits.findIndex(e => e.type === 'ins' && !e._transient && e.pos === 6 && e.ch === 'b')
+  assert.ok(warnIdx > 0 && brightIdx > warnIdx, 'kb offset 6 burst should play before typing "bright world."')
+
+  let paras = []
+  for (const st of steps) {
+    if (st.type === 'set' || st.type === 'find_replace_glow') paras = [...st.paras]
+    else if (st.type === 'edit') {
+      if (st.kind === 'add') paras.splice(st.index, 0, applyEdits('', st.edits))
+      else if (st.kind === 'mod') paras[st.index] = applyEdits(paras[st.index] || '', st.edits)
+      else if (st.kind === 'del') paras.splice(st.index, 1)
+    }
+  }
+  assert.deepEqual(paras, ['Hello bright world.'])
+})

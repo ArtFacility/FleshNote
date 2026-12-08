@@ -448,14 +448,21 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
       continue
     }
 
-    const kamiOps = (!isStart && sess?.fm === 'kamikaze' && Array.isArray(sess.kb))
-      ? sess.kb.map(([para, text]) => ({
+    const kamiOps = []
+    if (!isStart && sess?.fm === 'kamikaze' && Array.isArray(sess.kb)) {
+      sess.kb.forEach((entry, kIdx) => {
+        if (kIdx > 0) kamiOps.push({ op_type: 'insert', source: 'human', text_content: '' })
+        const [para, text, off] = entry
+        const op = {
           op_type: 'delete',
           source: 'machine',
           para_index: para,
           text_content: text,
-        }))
-      : []
+        }
+        if (typeof off === 'number' && off >= 0) op.char_offset = off
+        kamiOps.push(op)
+      })
+    }
 
     if (!fr.sessionAlias && !isMerge && currentParas.join('\n') === fr.paras.join('\n')) {
       continue
