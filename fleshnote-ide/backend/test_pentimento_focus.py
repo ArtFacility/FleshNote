@@ -195,8 +195,18 @@ class PentimentoFocusTests(unittest.TestCase):
     def test_sync_sanitizes_focus_columns(self):
         # Directly insert two sealed sessions in source project: one bogus mode, one mismatched category.
         s_bad = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id=self.cid))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj, session_id=s_bad["session_id"], chapter_id=self.cid,
+            ops=[pent.Op(timestamp="2026-10-04T08:00:01.000Z", op_type="insert",
+                         para_index=0, char_offset=0, length=1, text_content="a", duration_ms=100)],
+        ))
         pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s_bad["session_id"]))
         s_mis = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id=self.cid))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj, session_id=s_mis["session_id"], chapter_id=self.cid,
+            ops=[pent.Op(timestamp="2026-10-04T08:01:01.000Z", op_type="insert",
+                         para_index=0, char_offset=1, length=1, text_content="b", duration_ms=100)],
+        ))
         pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s_mis["session_id"]))
 
         cr_conn = sqlite3.connect(os.path.join(self.proj, "fleshnote.db"))

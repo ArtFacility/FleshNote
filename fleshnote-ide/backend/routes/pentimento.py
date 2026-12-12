@@ -50,6 +50,31 @@ _TERMINAL_4XX = {400, 404, 405, 410, 413, 414, 431}
 _TSA_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _RFC3339_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$")
+_TUTORIAL_PROJECT_ID = "81fe4669-369c-43e2-b8ee-175088cf0c92"
+
+
+def _build_empty_chain_hashes(limit: int = 64) -> frozenset:
+    out = []
+    h = hashlib.sha256(b"").hexdigest()
+    for _ in range(limit):
+        out.append(h)
+        h = hashlib.sha256(h.encode("ascii")).hexdigest()
+    return frozenset(out)
+
+
+_EMPTY_CHAIN_HASHES = _build_empty_chain_hashes()
+
+
+def _is_tutorial_project(project_path: Optional[str]) -> bool:
+    if not project_path:
+        return False
+    json_path = os.path.join(project_path, "fleshnote_project.json")
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return isinstance(data, dict) and data.get("project_id") == _TUTORIAL_PROJECT_ID
+    except (OSError, ValueError):
+        return False
 
 
 # ── Models ──────────────────────────────────────────────────────────────────
@@ -192,8 +217,10 @@ def _get_db(project_path: str):
     return conn
 
 
-def _verification_enabled(cur) -> bool:
+def _verification_enabled(cur, project_path: Optional[str] = None) -> bool:
     """Project-level opt-in for Sealed Pentimento (project_config key)."""
+    if project_path and _is_tutorial_project(project_path):
+        return False
     try:
         cur.execute("SELECT config_value FROM project_config WHERE config_key='pentimento_verification'")
         row = cur.fetchone()
@@ -433,11 +460,11 @@ def session_start(req: SessionStart):
     # the newest sealed session any device left (the state it starts writing from).
     # Other devices' sessions (imported by a sync) are never extended or sealed here.
     last = chain_head(cur, req.chapter_id, device)
-    session_num = next_session_num(cur, req.chapter_id)
     prev_hash = last["session_hash"] if last else fork_point(cur, req.chapter_id)
 
     # This device's latest session was never sealed (the app crashed or was killed):
-    # seal it now from the ops it got, so the new session chains onto a real hash.
+    # seal it now from the ops it got (or drop it if empty), so the new session
+    # chains onto a real hash.
     # Only the latest one — an older unsealed session already has a successor.
     dangling_receipt = None
     if last and not last["session_hash"]:
@@ -446,6 +473,8 @@ def session_start(req: SessionStart):
         prev_hash, _snap, dangling_receipt = _seal_session(
             cur, req.project_path, last["id"], _local_iso(last_op) if last_op else None,
             snapshot_html=req.prev_snapshot_html)
+
+    session_num = next_session_num(cur, req.chapter_id)
 
     focus_mode, focus_category = _norm_focus(req.focus_mode, req.focus_category)
     focus_goal = req.focus_goal if (focus_mode and req.focus_goal and req.focus_goal > 0) else None
@@ -585,6 +614,16 @@ def _seal_session(cur, project_path: str, session_id: str, end_time: Optional[st
         "FROM pentimento_ops WHERE session_id=? ORDER BY timestamp, rowid", (session_id,))
     ops = cur.fetchall()
 
+    # Sessions with no meaningful edits (0 ops or only 'pause' ops) would hash
+    # identically on every install if empty at chain start; drop them instead of
+    # sealing or anchoring so the next real session chains straight to prev_hash.
+    if not any(o["op_type"] != "pause" for o in ops):
+        cur.execute("DELETE FROM pentimento_ops WHERE session_id=?", (session_id,))
+        cur.execute("UPDATE chapter_snapshots SET session_id=NULL WHERE session_id=?", (session_id,))
+        cur.execute("DELETE FROM server_receipts WHERE session_id=?", (session_id,))
+        cur.execute("DELETE FROM pentimento_sessions WHERE id=?", (session_id,))
+        return sess["previous_session_hash"], None, None
+
     session_hash = chain_hash(sess["previous_session_hash"], ops)
 
     f_mode = sess["focus_mode"]
@@ -628,7 +667,7 @@ def _seal_session(cur, project_path: str, session_id: str, end_time: Optional[st
     # Sealed Pentimento: record a 'seal' receipt for this session's chain hash, to be
     # anchored in the background (never blocks the editor).
     receipt_id = None
-    if _verification_enabled(cur):
+    if _verification_enabled(cur, project_path):
         try:
             receipt_id = _insert_receipt(cur, session_id, sess["chapter_id"], "seal",
                                          session_hash, sess["previous_session_hash"])
@@ -651,6 +690,11 @@ def session_end(req: SessionEnd):
         conn.close()
         return {"status": "ok", "session_hash": sess["session_hash"], "already_sealed": True}
 
+    cur.execute(
+        "SELECT COUNT(*) c FROM pentimento_ops WHERE session_id=? AND op_type != 'pause'",
+        (req.session_id,))
+    meaningful_ops = int(cur.fetchone()["c"])
+
     session_hash, snapshot_id, receipt_id = _seal_session(
         cur, req.project_path, req.session_id,
         focus_mode=req.focus_mode,
@@ -659,6 +703,12 @@ def session_end(req: SessionEnd):
         focus_completed=req.focus_completed,
         snapshot_html=req.snapshot_html,
     )
+    if meaningful_ops == 0:
+        conn.commit()
+        conn.close()
+        return {"status": "ok", "dropped": True, "session_hash": None,
+                "op_count": 0, "snapshot_id": None, "receipt_id": None}
+
     cur.execute("SELECT COUNT(*) c FROM pentimento_ops WHERE session_id=?", (req.session_id,))
     op_count = cur.fetchone()["c"]
 
@@ -681,9 +731,13 @@ def anchor_head(req: HeadAnchorRequest):
     if not cur.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Unknown session_id")
-    if not _verification_enabled(cur):
+    if not _verification_enabled(cur, req.project_path):
         conn.close()
         return {"status": "disabled"}
+    head_norm = (req.rolling_head or "").strip().lower()
+    if not head_norm or head_norm in _EMPTY_CHAIN_HASHES:
+        conn.close()
+        return {"status": "skipped", "reason": "empty_chain_hash"}
     receipt_id = None
     try:
         receipt_id = _insert_receipt(cur, req.session_id, req.chapter_id, "head",

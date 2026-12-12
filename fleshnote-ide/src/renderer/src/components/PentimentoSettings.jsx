@@ -103,6 +103,10 @@ export default function PentimentoSettings({ projectPath, captureOn, onToggleCap
                 pending: receipts?.by_status?.pending ?? 0,
                 failed: receipts?.by_status?.failed ?? 0,
               })}
+              {(receipts?.by_status?.forked ?? 0) > 0 &&
+                t('pentimentoSettings.receiptStatusForked', ' ({{forked}} conflict(s))', {
+                  forked: receipts.by_status.forked,
+                })}
             </p>
           </>
         )}
