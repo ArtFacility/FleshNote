@@ -130,3 +130,22 @@ sudo systemctl restart fleshnote-web
 - **502 from Caddy:** the service isn't running, or `port` in the config and the Caddyfile differ.
 - **Signed out right after signing in:** `public_url` doesn't match the address in the browser
   (the sign-in cookie is tied to it).
+
+## Optional: Self-hosted Pentimento TSA
+
+If you also want to self-host the Sealed Pentimento Timestamping Authority instead of using `api.fleshnote.org/tsa`, the standalone server lives in `tsa/` (single Go binary with SQLite by default, no Postgres or Redis needed). See [`tsa/README.md`](tsa/README.md) and [`tsa/deploy/fleshnote-tsa.service`](tsa/deploy/fleshnote-tsa.service).
+
+To serve it on the same domain under `/tsa`, update your Caddy block:
+
+```caddyfile
+write.example.com {
+	handle_path /tsa/* {
+		reverse_proxy 127.0.0.1:8091
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8100
+	}
+}
+```
+
+Then set **TSA URL** in FleshNote IDE's app settings to `https://write.example.com/tsa` (and optionally enable **Independent external timestamp** for RFC 3161 cross-anchoring).
