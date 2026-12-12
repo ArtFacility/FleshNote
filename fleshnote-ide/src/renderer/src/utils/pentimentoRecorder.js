@@ -399,8 +399,11 @@ export default class PentimentoRecorder {
       .then(() => this.api.pentimentoSessionStart(payload))
       .then(res => {
         st.sessionId = res?.session_id || null
-        // seed the rolling head with the previous session's chain hash
-        st.headChain = Promise.resolve(res?.previous_session_hash || '')
+        const prevHash = res?.previous_session_hash || null
+        // Seed both the rolling head and its prior link with the previous
+        // session's chain hash so session 2+ head anchors never send null prev.
+        st.headChain = Promise.resolve(prevHash || '')
+        st.lastAnchorHash = prevHash
       })
       .catch(() => { st.sessionId = null })
       .finally(() => { st.starting = null })
@@ -457,6 +460,37 @@ export default class PentimentoRecorder {
   onTransaction(transaction, appendedTransactions = []) {
     const st = this.s
     if (!st.enabled || st.closed || !transaction?.docChanged) return
+
+    let jumpA = null
+    let jumpB = null
+    let hasJump = false
+    if (st.lastDoc && transaction.before !== st.lastDoc) {
+      jumpA = flatInfo(st.lastDoc)
+      jumpB = flatInfo(transaction.before)
+      hasJump = jumpA.flat !== jumpB.flat
+    }
+
+    const trs = [transaction, ...(appendedTransactions || [])]
+    const changedSteps = []
+    for (let t = 0; t < trs.length; t++) {
+      const tr = trs[t]
+      if (!tr?.docChanged) continue
+      for (let i = 0; i < tr.steps.length; i++) {
+        const docB = tr.docs[i]
+        const docA = i + 1 < tr.docs.length ? tr.docs[i + 1] : tr.doc
+        if (!docB || docA === docB) continue
+        const A = flatInfo(docB)
+        const B = flatInfo(docA)
+        if (A.flat === B.flat) continue // marks, attributes, wrapping: no text changed
+        changedSteps.push({ t, step: tr.steps[i], docB, A, B })
+      }
+    }
+    const finalDoc = trs[trs.length - 1]?.doc || transaction.doc
+    if (!hasJump && changedSteps.length === 0) {
+      st.lastDoc = finalDoc
+      return
+    }
+
     if (!st.focusHold) this._ensureSession(st)
     let isKamikaze = false
     try { isKamikaze = Boolean(transaction.getMeta && transaction.getMeta('fleshnoteKamikaze')) } catch { /* noop */ }
@@ -466,17 +500,13 @@ export default class PentimentoRecorder {
     // Something changed the text without reaching onUpdate (a reload from disk,
     // a plugin dispatching silently): record that change too, as machine work,
     // so the session's ops still lead from its first text to its last.
-    if (st.lastDoc && transaction.before !== st.lastDoc) {
+    if (hasJump) {
       this._flushPending(st)
-      const A = flatInfo(st.lastDoc)
-      const B = flatInfo(transaction.before)
-      if (A.flat !== B.flat) {
-        const { s, del, ins } = flatDiff(A.flat, B.flat, A.flat.length)
-        if (typeof window !== 'undefined' && window.__pentiDebug) console.warn('[pentimento] unrecorded change', JSON.stringify({ s, del: del.slice(0, 60), ins: ins.slice(0, 60) }))
-        if (del) this._appendDelete(st, s, flatLocate(A, s), del, now, 'machine')
-        if (ins) this._appendInsert(st, ins.length > PASTE_CHARS ? 'paste' : 'insert', s, flatLocate(B, s), ins, now, 'machine')
-        this._flushPending(st)
-      }
+      const { s, del, ins } = flatDiff(jumpA.flat, jumpB.flat, jumpA.flat.length)
+      if (typeof window !== 'undefined' && window.__pentiDebug) console.warn('[pentimento] unrecorded change', JSON.stringify({ s, del: del.slice(0, 60), ins: ins.slice(0, 60) }))
+      if (del) this._appendDelete(st, s, flatLocate(jumpA, s), del, now, 'machine')
+      if (ins) this._appendInsert(st, ins.length > PASTE_CHARS ? 'paste' : 'insert', s, flatLocate(jumpB, s), ins, now, 'machine')
+      this._flushPending(st)
     }
 
     if (!st.lastEventTime) {
@@ -504,55 +534,44 @@ export default class PentimentoRecorder {
     const chunks = []   // { flat, text, paste } per insertion, for WPM sampling
     let hadDelete = false
     let wpmChars = 0
-    const trs = [transaction, ...(appendedTransactions || [])]
-    for (let t = 0; t < trs.length; t++) {
-      const tr = trs[t]
-      if (!tr?.docChanged) continue
+    for (let idx = 0; idx < changedSteps.length; idx++) {
+      const { t, step, docB, A, B } = changedSteps[idx]
       const trSource = t === 0 ? source : 'machine'
-      for (let i = 0; i < tr.steps.length; i++) {
-        const docB = tr.docs[i]
-        const docA = i + 1 < tr.docs.length ? tr.docs[i + 1] : tr.doc
-        if (!docB || docA === docB) continue
-        const A = flatInfo(docB)
-        const B = flatInfo(docA)
-        if (A.flat === B.flat) continue // marks, attributes, wrapping: no text changed
-        const { s, del, ins } = flatDiff(A.flat, B.flat, flatHint(docB, A, tr.steps[i]?.from ?? 0))
-        const locA = flatLocate(A, s)
-        const delBreaks = del ? (del.match(/\n/g) || []).length : 0
-        const insBreaks = ins ? (ins.match(/\n/g) || []).length : 0
-        const paraDelta = insBreaks - delBreaks
-        if (paraDelta !== 0 && st.wpmSamples.length) {
-          const sampleFloor = st.focusHold && !st.focusHold.promoted ? st.focusHold.wpmStart : 0
-          const shiftFrom = (paraDelta > 0 && locA.offset === 0 && !del) ? locA.para : locA.para + 1
-          for (let si = sampleFloor; si < st.wpmSamples.length; si++) {
-            if (st.wpmSamples[si][0] >= shiftFrom) {
-              st.wpmSamples[si][0] = Math.max(locA.para, st.wpmSamples[si][0] + paraDelta)
-            }
+      const { s, del, ins } = flatDiff(A.flat, B.flat, flatHint(docB, A, step?.from ?? 0))
+      const locA = flatLocate(A, s)
+      const delBreaks = del ? (del.match(/\n/g) || []).length : 0
+      const insBreaks = ins ? (ins.match(/\n/g) || []).length : 0
+      const paraDelta = insBreaks - delBreaks
+      if (paraDelta !== 0 && st.wpmSamples.length) {
+        const sampleFloor = st.focusHold && !st.focusHold.promoted ? st.focusHold.wpmStart : 0
+        const shiftFrom = (paraDelta > 0 && locA.offset === 0 && !del) ? locA.para : locA.para + 1
+        for (let si = sampleFloor; si < st.wpmSamples.length; si++) {
+          if (st.wpmSamples[si][0] >= shiftFrom) {
+            st.wpmSamples[si][0] = Math.max(locA.para, st.wpmSamples[si][0] + paraDelta)
           }
-          st.wpmDirty = true
         }
-        const src = trSource === 'key' ? (!ins || /^[\n￼]+$/.test(ins) ? 'human' : 'machine') : trSource
-        // Chrome/ProseMirror normalizes a trailing NBSP to an ordinary space right as the
-        // next character is typed; keep the op for flat-doc fidelity, but don't let it
-        // reset the word clock or re-sample the already-finished word at 300 WPM.
-        const isNbspSwap = (del === '\u00a0' && ins.startsWith(' ') && ins.length <= 2)
-        if (del) {
-          this._appendDelete(st, s, locA, del, now, src)
-          if (!isNbspSwap) hadDelete = true
-        }
-        if (ins) {
-          const type = ins.length > PASTE_CHARS ? 'paste' : 'insert'
-          // a paste is a paste regardless of how the DOM delivered it
-          this._appendInsert(st, type, s, flatLocate(B, s), ins, now, type === 'paste' ? 'paste' : src)
-          const wpmIns = isNbspSwap ? ins.slice(1) : ins
-          if (wpmIns) {
-            chunks.push({ flat: isNbspSwap ? s + 1 : s, text: wpmIns, paste: type === 'paste' })
-            wpmChars += wpmIns.length
-          }
+        st.wpmDirty = true
+      }
+      const src = trSource === 'key' ? (!ins || /^[\n￼]+$/.test(ins) ? 'human' : 'machine') : trSource
+      // Chrome/ProseMirror normalizes a trailing NBSP to an ordinary space right as the
+      // next character is typed; keep the op for flat-doc fidelity, but don't let it
+      // reset the word clock or re-sample the already-finished word at 300 WPM.
+      const isNbspSwap = (del === '\u00a0' && ins.startsWith(' ') && ins.length <= 2)
+      if (del) {
+        this._appendDelete(st, s, locA, del, now, src)
+        if (!isNbspSwap) hadDelete = true
+      }
+      if (ins) {
+        const type = ins.length > PASTE_CHARS ? 'paste' : 'insert'
+        // a paste is a paste regardless of how the DOM delivered it
+        this._appendInsert(st, type, s, flatLocate(B, s), ins, now, type === 'paste' ? 'paste' : src)
+        const wpmIns = isNbspSwap ? ins.slice(1) : ins
+        if (wpmIns) {
+          chunks.push({ flat: isNbspSwap ? s + 1 : s, text: wpmIns, paste: type === 'paste' })
+          wpmChars += wpmIns.length
         }
       }
     }
-    const finalDoc = trs[trs.length - 1]?.doc || transaction.doc
     st.lastDoc = finalDoc
 
     this._sampleWpm(st, flatInfo(finalDoc), chunks, wpmChars, hadDelete, now)
