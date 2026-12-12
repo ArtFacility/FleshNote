@@ -1,0 +1,30 @@
+# Standalone Sealed Pentimento TSA (tsa/README.md):
+#   sudo cp fleshnote-tsa.service /etc/systemd/system/ && sudo systemctl enable --now fleshnote-tsa
+[Unit]
+Description=FleshNote Sealed Pentimento TSA
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fleshnote
+Group=fleshnote
+ExecStart=/usr/local/bin/fleshnote-tsa
+StateDirectory=fleshnote-tsa
+Environment=TSA_ADDR=127.0.0.1:8091
+Environment=TSA_KEYS_DIR=/var/lib/fleshnote-tsa/keys
+Environment=TSA_DB=/var/lib/fleshnote-tsa/tsa.db
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

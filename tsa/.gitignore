@@ -1,0 +1,6 @@
+/fleshnote-tsa
+/fleshnote-tsa.exe
+/keys/
+*.db
+*.db-wal
+*.db-shm
