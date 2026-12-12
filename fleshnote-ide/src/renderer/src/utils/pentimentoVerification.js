@@ -11,6 +11,7 @@ export const VERIFICATION_KEY = 'fn_pentimento_verification'
 export const EXTERNAL_TSA_KEY = 'fn_pentimento_external_tsa'
 export const TSA_URL_KEY = 'fn_pentimento_tsa_url'
 export const DEFAULT_TSA_URL = 'https://api.fleshnote.org/tsa'
+export const TUTORIAL_PROJECT_ID = '81fe4669-369c-43e2-b8ee-175088cf0c92'
 
 export function getVerificationDefault() {
   try { return localStorage.getItem(VERIFICATION_KEY) } catch { return null }
@@ -58,8 +59,10 @@ export async function applyToProject(projectPath) {
 
 // A project that never received the app-level choice (made before it existed,
 // imported, or created on another device) takes it when it is opened. A project
-// that already has its own setting keeps it.
-export async function applyIfUnset(projectPath, config) {
+// that already has its own setting keeps it. The built-in Tutorial never gets
+// verification auto-enabled.
+export async function applyIfUnset(projectPath, config, projectId = null) {
   if (!config || config.pentimento_verification !== undefined) return
+  if (projectId === TUTORIAL_PROJECT_ID || config.project_id === TUTORIAL_PROJECT_ID) return
   await applyToProject(projectPath)
 }

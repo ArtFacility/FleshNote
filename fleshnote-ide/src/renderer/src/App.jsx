@@ -83,7 +83,7 @@ export default function App() {
       const data = await window.api.loadProject(projectPath)
       setProjectConfig(data.config)
       setActiveProject(projectPath)
-      applyIfUnset(projectPath, data.config).catch(() => { })
+      applyIfUnset(projectPath, data.config, data?.project_id).catch(() => { })
 
       setCurrentView('ide')
     } catch (err) {

@@ -6,9 +6,21 @@
 
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { schema } from '@tiptap/pm/schema-basic'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
-import { Fragment, Slice } from '@tiptap/pm/model'
+import { Fragment, Schema, Slice } from '@tiptap/pm/model'
+
+const schema = new Schema({
+  nodes: {
+    doc: { content: 'block+' },
+    paragraph: { content: 'inline*', group: 'block' },
+    heading: { attrs: { level: { default: 1 } }, content: 'inline*', group: 'block' },
+    hard_break: { inline: true, group: 'inline', selectable: false },
+    text: { group: 'inline' },
+  },
+  marks: {
+    strong: {},
+  },
+})
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const store = new Map()

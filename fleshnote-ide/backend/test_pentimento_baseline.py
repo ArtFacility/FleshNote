@@ -120,8 +120,9 @@ class TestPentimentoBaseline(unittest.TestCase):
         self.assertEqual(out["ops"][0]["source"], "human")
 
     def test_end_to_end_dedup_across_sessions(self):
-        # Two full sessions with no prose change in between: the baseline snapshot
-        # exists once, and unchanged session-end snapshots dedup — no pile-up.
+        # Two empty sessions with no prose change in between: the baseline snapshot
+        # exists once (unlinked when the empty session is dropped), and unchanged
+        # opens dedup — no pile-up.
         r1 = pent.session_start(pent.SessionStart(project_path=self.project, chapter_id=self.ch))
         pent.session_end(pent.SessionEnd(project_path=self.project, session_id=r1["session_id"]))
         r2 = pent.session_start(pent.SessionStart(project_path=self.project, chapter_id=self.ch))
@@ -129,7 +130,7 @@ class TestPentimentoBaseline(unittest.TestCase):
         lst = chh.history_list(chh.ChapterScoped(project_path=self.project, chapter_id=self.ch))
         sids = [s["session_id"] for s in lst["snapshots"]]
         self.assertEqual(len(sids), 1)
-        self.assertEqual(sids[0], r1["session_id"])
+        self.assertIsNone(sids[0])
 
 
 if __name__ == "__main__":

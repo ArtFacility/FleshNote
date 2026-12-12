@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import PentimentoRecorder, { FOCUS_MIN_MS, FOCUS_MIN_WORDS } from './pentimentoRecorder.js'
+import { Schema } from '@tiptap/pm/model'
+import { EditorState } from '@tiptap/pm/state'
+import PentimentoRecorder, { FOCUS_MIN_MS, FOCUS_MIN_WORDS, flatInfo } from './pentimentoRecorder.js'
 
 function mockApi() {
   const calls = []
@@ -274,5 +276,127 @@ test('synthetic NBSP -> space normalization swap does not overwrite previous wor
     assert.equal(rec.s.wpmChars, 1) // just 's'
   } finally {
     await rec.stop()
+  }
+})
+
+const testSchema = new Schema({
+  nodes: {
+    doc: { content: 'block+' },
+    paragraph: { content: 'inline*', group: 'block' },
+    text: { group: 'inline' },
+  },
+  marks: { strong: {} },
+})
+const testPara = (t) => testSchema.nodes.paragraph.create(null, t ? testSchema.text(t) : null)
+
+test('mark-only transactions do not start a session or emit pause ops', async () => {
+  let startCalls = 0
+  const api = {
+    pentimentoSessionStart: async () => {
+      startCalls++
+      return { session_id: 's-1', previous_session_hash: null }
+    },
+    pentimentoFlush: async () => ({ status: 'ok' }),
+    pentimentoSessionEnd: async () => ({ status: 'ok' }),
+  }
+
+  const realNow = Date.now
+  let clock = Date.parse('2026-12-12T10:00:00Z')
+  Date.now = () => clock
+  const rec = new PentimentoRecorder(api)
+  rec._recovered = true
+  try {
+    await rec.start('/proj', 'ch-1', true)
+
+    let state = EditorState.create({ schema: testSchema, doc: testSchema.nodes.doc.create(null, [testPara('Hello world')]) })
+    const tr1 = state.tr.addMark(1, 6, testSchema.marks.strong.create())
+    state = state.apply(tr1)
+    rec.onTransaction(tr1)
+
+    clock += 5000
+    const tr2 = state.tr.removeMark(1, 6, testSchema.marks.strong.create())
+    state = state.apply(tr2)
+    rec.onTransaction(tr2)
+
+    assert.equal(startCalls, 0)
+    assert.equal(rec.s.sessionId, null)
+    assert.equal(rec.s.buffer.length, 0)
+    assert.equal(rec.s.lastEventTime, 0)
+
+    clock += 5000
+    rec.hint('text')
+    const tr3 = state.tr.insertText('!', 12)
+    state = state.apply(tr3)
+    rec.onTransaction(tr3)
+
+    await rec.s.starting
+    assert.equal(startCalls, 1)
+    assert.equal(rec.s.sessionId, 's-1')
+    assert.equal(rec.s.buffer.some((op) => op.op_type === 'pause'), false)
+    assert.equal(rec.s.pending?.text, '!')
+    assert.equal(flatInfo(state.doc).flat, 'Hello world!')
+  } finally {
+    await rec.stop()
+    Date.now = realNow
+  }
+})
+
+test('rolling head anchor seeds previous_hash from previous_session_hash on session 2+', async () => {
+  const prevSessionHash = 'a'.repeat(64)
+  const anchorCalls = []
+  const api = {
+    pentimentoSessionStart: async () => ({
+      session_id: 's-2',
+      previous_session_hash: prevSessionHash,
+    }),
+    pentimentoFlush: async () => ({ status: 'ok' }),
+    pentimentoSessionEnd: async () => ({ status: 'ok' }),
+    pentimentoAnchorHead: async (payload) => {
+      anchorCalls.push(payload)
+      return { status: 'ok' }
+    },
+  }
+
+  const realNow = Date.now
+  let clock = Date.parse('2026-12-12T10:00:00Z')
+  Date.now = () => clock
+  const rec = new PentimentoRecorder(api)
+  rec._recovered = true
+  try {
+    await rec.start('/proj', 'ch-1', true)
+
+    let state = EditorState.create({ schema: testSchema, doc: testSchema.nodes.doc.create(null, [testPara('Hello')]) })
+    rec.hint('text')
+    const tr1 = state.tr.insertText(' there', 6)
+    state = state.apply(tr1)
+    rec.onTransaction(tr1)
+
+    await rec.s.starting
+    await rec._flush(rec.s, { force: true })
+    await rec.s.headChain
+
+    clock += 11 * 60 * 1000
+    await rec._maybeAnchorHead(rec.s)
+
+    assert.equal(anchorCalls.length, 1)
+    assert.equal(anchorCalls[0].previous_hash, prevSessionHash)
+    const head1 = anchorCalls[0].rolling_head
+    assert.match(head1, /^[0-9a-f]{64}$/)
+
+    rec.hint('text')
+    const tr2 = state.tr.insertText('!', 12)
+    state = state.apply(tr2)
+    rec.onTransaction(tr2)
+    await rec._flush(rec.s, { force: true })
+    await rec.s.headChain
+
+    clock += 11 * 60 * 1000
+    await rec._maybeAnchorHead(rec.s)
+
+    assert.equal(anchorCalls.length, 2)
+    assert.equal(anchorCalls[1].previous_hash, head1)
+  } finally {
+    await rec.stop()
+    Date.now = realNow
   }
 })

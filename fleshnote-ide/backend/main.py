@@ -479,10 +479,12 @@ def load_project(request: ProjectLoadRequest):
   # Block load if it needs migration
   json_path = os.path.join(request.project_path, "fleshnote_project.json")
   needs_migration = True
+  project_id = None
   if os.path.exists(json_path):
     try:
       with open(json_path, "r", encoding="utf-8") as f:
         metadata = json.load(f)
+        project_id = metadata.get("project_id")
         if metadata.get("schema_version", 1) >= 2:
           needs_migration = False
     except Exception:
@@ -520,7 +522,7 @@ def load_project(request: ProjectLoadRequest):
     except Exception as e:
       print(f"Warning: Failed to apply migrations: {e}")
 
-    return {"status": "success", "config": config}
+    return {"status": "success", "config": config, "project_id": project_id}
   except Exception as e:
     raise HTTPException(status_code=500, detail=str(e))
 

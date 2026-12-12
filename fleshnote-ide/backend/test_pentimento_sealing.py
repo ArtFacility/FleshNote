@@ -11,9 +11,11 @@ import sys
 import shutil
 import tempfile
 import sqlite3
+import json
 import datetime
 import uuid
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -131,6 +133,112 @@ class TestPentimentoSealing(unittest.TestCase):
         self.assertEqual(pent._hour(ts), local.hour)
         # timestamps without an offset are already local
         self.assertEqual(pent._hour("2026-10-04T23:15:00"), 23)
+
+    def _enable_verification(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT OR REPLACE INTO project_config (config_key, config_value, config_type) "
+            "VALUES ('pentimento_verification', 'true', 'string')"
+        )
+        conn.commit()
+        conn.close()
+
+    def test_empty_session_is_dropped_not_sealed(self):
+        self._enable_verification()
+        s1 = self._start()["session_id"]
+        with mock.patch.object(pent, "_spawn_anchor") as spawn:
+            end = pent.session_end(pent.SessionEnd(project_path=self.project, session_id=s1))
+        self.assertTrue(end.get("dropped"))
+        self.assertIsNone(end.get("session_hash"))
+        self.assertIsNone(end.get("receipt_id"))
+        spawn.assert_not_called()
+        self.assertIsNone(self._session(s1))
+        conn = sqlite3.connect(self.db_path)
+        receipts = conn.execute("SELECT COUNT(*) FROM server_receipts").fetchone()[0]
+        conn.close()
+        self.assertEqual(receipts, 0)
+        self.assertEqual(self._chain_issues(), [])
+
+    def test_pause_only_session_is_dropped_not_sealed(self):
+        self._enable_verification()
+        s1 = self._start()["session_id"]
+        self._flush(s1, [{"timestamp": "2026-10-04T08:00:05.000Z", "op_type": "pause",
+                          "para_index": 0, "char_offset": 0, "length": 0,
+                          "text_content": None, "duration_ms": 5000, "source": "human"}])
+        with mock.patch.object(pent, "_spawn_anchor") as spawn:
+            end = pent.session_end(pent.SessionEnd(project_path=self.project, session_id=s1))
+        self.assertTrue(end.get("dropped"))
+        self.assertIsNone(end.get("session_hash"))
+        spawn.assert_not_called()
+        self.assertIsNone(self._session(s1))
+        conn = sqlite3.connect(self.db_path)
+        ops = conn.execute("SELECT COUNT(*) FROM pentimento_ops WHERE session_id=?", (s1,)).fetchone()[0]
+        receipts = conn.execute("SELECT COUNT(*) FROM server_receipts").fetchone()[0]
+        conn.close()
+        self.assertEqual(ops, 0)
+        self.assertEqual(receipts, 0)
+
+    def test_dangling_empty_session_is_dropped_preserving_chain(self):
+        self._enable_verification()
+        s1 = self._start()["session_id"]
+        self._flush(s1, [_op("Hello", "2026-10-04T08:00:01.000Z")])
+        with mock.patch.object(pent, "_spawn_anchor"):
+            end1 = pent.session_end(pent.SessionEnd(project_path=self.project, session_id=s1))
+        # Empty session left dangling (e.g., crash before typing)
+        s2 = self._start()["session_id"]
+        with mock.patch.object(pent, "_spawn_anchor") as spawn:
+            res3 = self._start()
+        spawn.assert_not_called()
+        self.assertIsNone(self._session(s2))
+        self.assertEqual(res3["previous_session_hash"], end1["session_hash"])
+        self.assertEqual(res3["session_num"], 2)
+        s3 = res3["session_id"]
+        self._flush(s3, [_op(" world", "2026-10-04T08:05:01.000Z", offset=5)])
+        with mock.patch.object(pent, "_spawn_anchor"):
+            pent.session_end(pent.SessionEnd(project_path=self.project, session_id=s3))
+        self.assertEqual(self._chain_issues(), [])
+        conn = sqlite3.connect(self.db_path)
+        n_sess = conn.execute("SELECT COUNT(*) FROM pentimento_sessions WHERE chapter_id=?", (self.ch,)).fetchone()[0]
+        conn.close()
+        self.assertEqual(n_sess, 2)
+
+    def test_anchor_head_skips_empty_chain_hash(self):
+        self._enable_verification()
+        s1 = self._start()["session_id"]
+        for h in (
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "cd372fb85148700fa88095e3492d3f9f5beb43e555e5ff26d95f5a6adc36f8e6",
+        ):
+            with mock.patch.object(pent, "_spawn_anchor") as spawn:
+                out = pent.anchor_head(pent.HeadAnchorRequest(
+                    project_path=self.project, session_id=s1, chapter_id=self.ch,
+                    rolling_head=h))
+            self.assertEqual(out["status"], "skipped")
+            spawn.assert_not_called()
+        conn = sqlite3.connect(self.db_path)
+        receipts = conn.execute("SELECT COUNT(*) FROM server_receipts").fetchone()[0]
+        conn.close()
+        self.assertEqual(receipts, 0)
+
+    def test_tutorial_project_never_queues_receipts(self):
+        self._enable_verification()
+        with open(os.path.join(self.project, "fleshnote_project.json"), "w", encoding="utf-8") as f:
+            json.dump({"project_name": "Tutorial", "schema_version": 2,
+                       "project_id": pent._TUTORIAL_PROJECT_ID}, f)
+        s1 = self._start()["session_id"]
+        self._flush(s1, [_op("Notes", "2026-10-04T08:00:01.000Z")])
+        with mock.patch.object(pent, "_spawn_anchor") as spawn:
+            end = pent.session_end(pent.SessionEnd(project_path=self.project, session_id=s1))
+            head = pent.anchor_head(pent.HeadAnchorRequest(
+                project_path=self.project, session_id=s1, chapter_id=self.ch,
+                rolling_head=end["session_hash"]))
+        self.assertIsNone(end.get("receipt_id"))
+        self.assertEqual(head["status"], "disabled")
+        spawn.assert_not_called()
+        conn = sqlite3.connect(self.db_path)
+        receipts = conn.execute("SELECT COUNT(*) FROM server_receipts").fetchone()[0]
+        conn.close()
+        self.assertEqual(receipts, 0)
 
 
 if __name__ == "__main__":
