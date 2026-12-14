@@ -450,6 +450,28 @@ class FlptmTests(unittest.TestCase):
         kb = payload["chapters"][0]["sessions"][-1]["kb"]
         self.assertEqual(kb, [[0, "one two", 6], [0, "later", 13]])
 
+    def test_standalone_html_embeds_rune_font_and_scrollbars(self):
+        out_html = os.path.join(self.root, "ch1_styled.html")
+        flptm.export_flptm(
+            self.proj,
+            dest_path=out_html,
+            chapter_id="1",
+            mode="censored",
+            export_format="html",
+        )
+        with open(out_html, "r", encoding="utf-8") as f:
+            html_txt = f.read()
+
+        self.assertIn("@font-face", html_txt)
+        self.assertIn("font-family: 'NotoOldHungarian'", html_txt)
+        self.assertIn("data:font/ttf;base64,", html_txt)
+        self.assertIn("unicode-range: U+10C80-U+10CFF", html_txt)
+        self.assertIn("--font-runes:", html_txt)
+        self.assertIn("::-webkit-scrollbar", html_txt)
+        self.assertIn("scrollbar-width: thin", html_txt)
+        self.assertNotIn("http://", html_txt.lower())
+        self.assertNotIn("https://", html_txt.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,9 @@ Pentimento writing replay offline.
 """
 
 import base64
+import functools
 import html
+import os
 import re
 from typing import Any, Dict
 
@@ -39,6 +41,35 @@ def _safe_slug(name: str) -> str:
     return cleaned or "fleshnote"
 
 
+@functools.lru_cache(maxsize=1)
+def _rune_font_face_css() -> str:
+    """Embed Noto Sans Old Hungarian as a data URI so Rovás runes render offline on every OS."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.path.join(base_dir, "export", "templates", "fonts", "NotoSansOldHungarian-Regular.ttf"),
+        os.path.normpath(
+            os.path.join(
+                base_dir, "..", "src", "renderer", "src", "assets", "fonts", "NotoSansOldHungarian-Regular.ttf"
+            )
+        ),
+    )
+    for path in candidates:
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                data = base64.b64encode(f.read()).decode("ascii")
+            return (
+                "@font-face {\n"
+                "  font-family: 'NotoOldHungarian';\n"
+                "  font-style: normal;\n"
+                "  font-weight: 400;\n"
+                "  font-display: swap;\n"
+                f"  src: url(data:font/ttf;base64,{data}) format('truetype');\n"
+                "  unicode-range: U+10C80-U+10CFF;\n"
+                "}\n"
+            )
+    return ""
+
+
 _HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -46,7 +77,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>__DOC_TITLE__</title>
 <style>
-  *, *::before, *::after { box-sizing: border-box; }
+__FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
   html, body {
     margin: 0;
     padding: 0;
@@ -54,7 +85,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     background: #0d1016;
     color: #e7e1d4;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    scrollbar-width: thin;
+    scrollbar-color: #232838 transparent;
   }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #232838; border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: #353b50; }
   body { display: flex; flex-direction: column; min-height: 100vh; }
   flptm-player { flex: 1; display: flex; min-height: 0; }
 </style>
@@ -1518,9 +1556,31 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --accent-amber: #d9973f;
       --accent-blue: #4ea1d3;
       --accent-purple: #8a6fd0;
-      --font-serif: Georgia, "Palatino Linotype", "Book Antiqua", serif;
+      --font-serif: Georgia, "Palatino Linotype", "Book Antiqua", 'NotoOldHungarian', 'Noto Sans Old Hungarian', 'Segoe UI Historic', serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --font-runes: 'NotoOldHungarian', 'Noto Sans Old Hungarian', 'Segoe UI Historic', serif;
       color: var(--text-primary);
+    }
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-subtle) transparent;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border-subtle);
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #353b50;
     }
     .root {
       flex: 1;
@@ -1645,6 +1705,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       transform: translateY(-50%);
       display: inline-flex;
       gap: 4px;
+      font-family: var(--font-runes);
+      font-synthesis: none;
       font-size: 13px;
       line-height: 1;
       user-select: none;
@@ -2814,6 +2876,7 @@ def render_standalone_html(blob: bytes, payload: Dict[str, Any]) -> str:
     b64 = base64.b64encode(blob).decode("ascii")
     return (
         _HTML_TEMPLATE
+        .replace("__FONT_FACES__", _rune_font_face_css())
         .replace("__DOC_TITLE__", doc_title)
         .replace("__DOWNLOAD_NAME__", dl_name)
         .replace("__PAYLOAD_B64__", b64)

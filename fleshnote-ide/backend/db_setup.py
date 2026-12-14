@@ -1361,44 +1361,11 @@ def generate_project_db(project_path: str, answers: dict) -> str:
     """)
 
     # ══════════════════════════════════════════════════════════
-    # TABLE 18: OFFLINE SYNC CHANGE LOG (Auth Sync)
+    # TABLE 18 & 18.5: OFFLINE SYNC CHANGE LOG & METADATA
     # ══════════════════════════════════════════════════════════
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS change_log (
-            id TEXT PRIMARY KEY DEFAULT (
-                lower(hex(randomblob(4))) || '-' || 
-                lower(hex(randomblob(2))) || '-4' || 
-                substr(lower(hex(randomblob(2))), 2) || '-' || 
-                substr('89ab', abs(random()) % 4 + 1, 1) || 
-                substr(lower(hex(randomblob(2))), 2) || '-' || 
-                lower(hex(randomblob(6)))
-            ),
-            table_name TEXT NOT NULL,
-            row_id TEXT NOT NULL,
-            column_name TEXT NOT NULL,
-            value TEXT,
-            hlc TEXT NOT NULL,
-            device_id TEXT NOT NULL,
-            origin TEXT NOT NULL
-        )
-    """)
-
-    # ══════════════════════════════════════════════════════════
-    # TABLE 18.5: LOCAL SYNC METADATA
-    # ══════════════════════════════════════════════════════════
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS sync_meta (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            last_hlc TEXT,
-            version_vector TEXT DEFAULT '{}'
-        )
-    """)
-    cursor.execute("""
-        INSERT OR IGNORE INTO sync_meta (id, last_hlc, version_vector)
-        VALUES (1, NULL, '{}')
-    """)
+    from sync_core import ensure_sync_tables
+    ensure_sync_tables(cursor)
 
     # ══════════════════════════════════════════════════════════
     # PENTIMENTO TELEMETRY: Sessions & Ops
@@ -1759,7 +1726,8 @@ def generate_project_db(project_path: str, answers: dict) -> str:
 
 def apply_migrations(db_path: str):
     """Applies any necessary schema updates to existing projects."""
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
     try:
         cursor = conn.cursor()
         # Check locations table for updated_at
@@ -2128,7 +2096,8 @@ def apply_migrations(db_path: str):
 
         ensure_pulse_corrections(cursor)
         ensure_review_tables(cursor)
-        from sync_core import DEVICE_ID
+        from sync_core import DEVICE_ID, ensure_sync_tables
+        ensure_sync_tables(cursor)
         ensure_process_history_schema(cursor, DEVICE_ID)
 
         # Ensure assets directory exists for existing projects
@@ -2137,6 +2106,10 @@ def apply_migrations(db_path: str):
 
         conn.commit()
     except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         print(f"Warning: Migration failed: {e}")
     finally:
         conn.close()

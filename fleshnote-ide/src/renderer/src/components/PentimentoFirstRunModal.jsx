@@ -7,16 +7,18 @@ export default function PentimentoFirstRunModal({ projects = [], onClose }) {
   const [choice, setChoice] = useState(null) // null | true | false
   const [busy, setBusy] = useState(false)
 
-  const decide = async (on) => {
+  const decide = (on) => {
+    if (busy) return
     setBusy(true)
     setVerificationDefault(on)
     // Carry the external-TSA default along on first decision
     setExternalTsa(externalTsaOn())
-    const targets = projects.map(p => p.path)
-    for (const p of targets) {
-      await applyToProject(p)
+    const targets = projects
+      .filter((p) => p?.path && !p.needs_migration)
+      .map((p) => p.path)
+    if (targets.length > 0) {
+      void Promise.allSettled(targets.map((p) => applyToProject(p)))
     }
-    setBusy(false)
     onClose()
   }
 

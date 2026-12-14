@@ -59,6 +59,7 @@ export default function PickerSettingsModal({ projects = [], onClose }) {
     ;(async () => {
       for (const p of projects) {
         if (cancelled) return
+        if (!p?.path || p.needs_migration) continue
         await applyToProject(p.path)
       }
     })()

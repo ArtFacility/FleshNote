@@ -65,7 +65,8 @@ def _get_db(project_path: str):
     db_path = os.path.join(project_path, "fleshnote.db")
     if not os.path.exists(db_path):
         raise HTTPException(status_code=404, detail="Database not found")
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -74,20 +75,21 @@ def _get_db(project_path: str):
 def get_calendar_config(req: ProjectPath):
     """Get the full calendar configuration."""
     conn = _get_db(req.project_path)
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    # Check if calendar_config table exists (for older projects)
-    cursor.execute("""
-        SELECT name FROM sqlite_master
-        WHERE type='table' AND name='calendar_config'
-    """)
-    if not cursor.fetchone():
+        # Check if calendar_config table exists (for older projects)
+        cursor.execute("""
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name='calendar_config'
+        """)
+        if not cursor.fetchone():
+            return {"config": {"calendar_enabled": "false"}}
+
+        cursor.execute("SELECT config_key, config_value FROM calendar_config")
+        rows = cursor.fetchall()
+    finally:
         conn.close()
-        return {"config": {"calendar_enabled": "false"}}
-
-    cursor.execute("SELECT config_key, config_value FROM calendar_config")
-    rows = cursor.fetchall()
-    conn.close()
 
     config = {}
     for row in rows:
@@ -106,40 +108,48 @@ def get_calendar_config(req: ProjectPath):
 def update_calendar_config(req: CalendarUpdate):
     """Update one or more calendar config entries."""
     conn = _get_db(req.project_path)
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    # Ensure calendar_config table exists
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS calendar_config (
-            config_key   TEXT PRIMARY KEY,
-            config_value TEXT
-        )
-    """)
+        # Ensure calendar_config table exists
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS calendar_config (
+                config_key   TEXT PRIMARY KEY,
+                config_value TEXT
+            )
+        """)
 
-    from sync_core import log_change
-    for key, value in req.updates.items():
-        if isinstance(value, (list, dict)):
-            store_value = json.dumps(value)
-        elif isinstance(value, bool):
-            store_value = str(value).lower()
-        else:
-            store_value = str(value)
+        from sync_core import log_change
+        for key, value in req.updates.items():
+            if isinstance(value, (list, dict)):
+                store_value = json.dumps(value)
+            elif isinstance(value, bool):
+                store_value = str(value).lower()
+            else:
+                store_value = str(value)
 
-        cursor.execute(
-            "INSERT OR REPLACE INTO calendar_config (config_key, config_value) VALUES (?, ?)",
-            (key, store_value)
-        )
+            cursor.execute(
+                "INSERT OR REPLACE INTO calendar_config (config_key, config_value) VALUES (?, ?)",
+                (key, store_value)
+            )
 
-        log_change(cursor, "calendar_config", key, {
-            "config_value": store_value
-        })
+            log_change(cursor, "calendar_config", key, {
+                "config_value": store_value
+            })
 
-    conn.commit()
+        conn.commit()
 
-    # Return updated config
-    cursor.execute("SELECT config_key, config_value FROM calendar_config")
-    rows = cursor.fetchall()
-    conn.close()
+        # Return updated config
+        cursor.execute("SELECT config_key, config_value FROM calendar_config")
+        rows = cursor.fetchall()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
     config = {}
     for row in rows:

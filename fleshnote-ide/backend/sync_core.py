@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import time
 import uuid
 import json
@@ -39,11 +40,59 @@ def _parse_hlc(hlc_str: str) -> tuple[int, int]:
 
 
 # 2. HLC Utilities
+def ensure_sync_tables(cursor):
+    """Ensure offline sync change_log and sync_meta tables and initial row exist."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS change_log (
+            id TEXT PRIMARY KEY DEFAULT (
+                lower(hex(randomblob(4))) || '-' || 
+                lower(hex(randomblob(2))) || '-4' || 
+                substr(lower(hex(randomblob(2))), 2) || '-' || 
+                substr('89ab', abs(random()) % 4 + 1, 1) || 
+                substr(lower(hex(randomblob(2))), 2) || '-' || 
+                lower(hex(randomblob(6)))
+            ),
+            table_name TEXT NOT NULL,
+            row_id TEXT NOT NULL,
+            column_name TEXT NOT NULL,
+            value TEXT,
+            hlc TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            origin TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sync_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_hlc TEXT,
+            version_vector TEXT DEFAULT '{}'
+        )
+    """)
+    cursor.execute("""
+        INSERT OR IGNORE INTO sync_meta (id, last_hlc, version_vector)
+        VALUES (1, NULL, '{}')
+    """)
+
+
 def next_hlc(cursor) -> str:
     now_ms = int(time.time() * 1000)
-    cursor.execute("SELECT last_hlc FROM sync_meta WHERE id=1")
+    try:
+        cursor.execute("SELECT last_hlc FROM sync_meta WHERE id=1")
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e).lower():
+            ensure_sync_tables(cursor)
+            cursor.execute("SELECT last_hlc FROM sync_meta WHERE id=1")
+        else:
+            raise
     row = cursor.fetchone()
-    last = row[0] if row and row[0] else None
+    if row is None:
+        cursor.execute("""
+            INSERT OR IGNORE INTO sync_meta (id, last_hlc, version_vector)
+            VALUES (1, NULL, '{}')
+        """)
+        last = None
+    else:
+        last = row[0] if row[0] else None
     
     last_ms, last_ctr = _parse_hlc(last) if last else (0, 0)
     if now_ms > last_ms:
@@ -64,10 +113,21 @@ def log_change(cursor, table_name: str, row_id: str, changes: dict, origin=ORIGI
         return
     hlc = next_hlc(cursor)
     for col, val in changes.items():
-        cursor.execute("""
-            INSERT INTO change_log (table_name, row_id, column_name, value, hlc, device_id, origin)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (table_name, str(row_id), col, _to_text(val), hlc, DEVICE_ID, origin))
+        params = (table_name, str(row_id), col, _to_text(val), hlc, DEVICE_ID, origin)
+        try:
+            cursor.execute("""
+                INSERT INTO change_log (table_name, row_id, column_name, value, hlc, device_id, origin)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, params)
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                ensure_sync_tables(cursor)
+                cursor.execute("""
+                    INSERT INTO change_log (table_name, row_id, column_name, value, hlc, device_id, origin)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, params)
+            else:
+                raise
 
 
 def log_soft_delete(cursor, table_name: str, row_id: str, origin=ORIGIN_DEFAULT):

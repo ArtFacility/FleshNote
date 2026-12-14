@@ -129,16 +129,22 @@ def _get_project_last_opened(project_path: str) -> int | None:
   db_path = os.path.join(project_path, "fleshnote.db")
   if not os.path.exists(db_path):
     return None
+  conn = None
   try:
     conn = sqlite3.connect(db_path)
     row = conn.execute(
       "SELECT config_value FROM project_config WHERE config_key = 'last_opened_at'"
     ).fetchone()
-    conn.close()
     if row and row[0]:
       return int(row[0])
   except Exception:
     pass
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
   # Fall back to DB file modification time
   return int(os.path.getmtime(db_path) * 1000)
 
@@ -164,6 +170,7 @@ def _get_book_stats(project_path: str) -> dict:
   db_path = os.path.join(project_path, "fleshnote.db")
   if not os.path.exists(db_path):
     return stats
+  conn = None
   try:
     conn = sqlite3.connect(db_path)
     try:
@@ -188,9 +195,14 @@ def _get_book_stats(project_path: str) -> dict:
           stats[key] = value
     except Exception:
       pass
-    conn.close()
   except Exception:
     pass
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
   stats["finished"] = stats["chapter_count"] > 0 and stats["final_count"] == stats["chapter_count"]
   # the drawn front cover (validated: only our own file inside assets/cover)
   stats["cover_image"] = cover_front_render(project_path)
@@ -496,14 +508,15 @@ def load_project(request: ProjectLoadRequest):
       detail="Project requires migration to schema version 2 before loading."
     )
 
+  conn = None
   try:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
     cursor = conn.cursor()
     cursor.execute("SELECT config_key, config_value, config_type FROM project_config")
     rows = cursor.fetchall()
     conn.close()
-
-    # Reconstruct the config dictionary
+    conn = None
     config = {}
     for key, value, ctype in rows:
       if ctype == 'toggle':
@@ -525,6 +538,12 @@ def load_project(request: ProjectLoadRequest):
     return {"status": "success", "config": config, "project_id": project_id}
   except Exception as e:
     raise HTTPException(status_code=500, detail=str(e))
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
 
 
 @app.post("/api/project/config")
@@ -557,12 +576,15 @@ def get_project_config(request: ProjectConfigRequest):
     print(f"INFO: Database not found at {db_path}. Returning default config.", flush=True)
     return {"status": "success", "config": default_config, "is_default": True}
 
+  conn = None
   try:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
     cursor = conn.cursor()
     cursor.execute("SELECT config_key, config_value, config_type FROM project_config")
     rows = cursor.fetchall()
     conn.close()
+    conn = None
 
     config = default_config.copy()
     for key, value, ctype in rows:
@@ -591,6 +613,12 @@ def get_project_config(request: ProjectConfigRequest):
     return {"status": "success", "config": config}
   except Exception as e:
     raise HTTPException(status_code=500, detail=str(e))
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
 
 
 @app.post("/api/project/config/update")
@@ -601,6 +629,7 @@ def update_project_config(request: ProjectConfigUpdateRequest):
   if not os.path.exists(db_path):
     raise HTTPException(status_code=404, detail="Database not found")
 
+  conn = None
   try:
     # Prepare the value for SQL
     val = request.config_value
@@ -611,7 +640,8 @@ def update_project_config(request: ProjectConfigUpdateRequest):
     else:
       val_str = str(val)
 
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
     cursor = conn.cursor()
     cursor.execute("""
       INSERT INTO project_config (config_key, config_value, config_type)
@@ -632,10 +662,20 @@ def update_project_config(request: ProjectConfigUpdateRequest):
       })
 
     conn.commit()
-    conn.close()
     return {"status": "success"}
   except Exception as e:
+    if conn is not None:
+      try:
+        conn.rollback()
+      except Exception:
+        pass
     raise HTTPException(status_code=500, detail=str(e))
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ hidden_imports = [
 ]
 
 datas = [
-    # Crimson Pro, embedded in HTML and PDF exports
+    # Crimson Pro & Noto Sans Old Hungarian, embedded in HTML, PDF, and .flptm exports
     ('export/templates/fonts', 'export/templates/fonts'),
     # Bundled NLTK WordNet data — English synonyms available offline
     ('nltk_data', 'nltk_data'),
