@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback, useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next";
 import BookPages from "./BookPages";
 import CoverEditor from "./CoverEditor";
+import PlatformPublishModal from "./PlatformPublishModal";
 import { assetUrl } from "../utils/coverRender";
 import { bookColor } from "../utils/bookshelfLayout";
 
@@ -212,6 +213,9 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const [selectedChapterIds, setSelectedChapterIds] = useState(null); // null = all
   const [overrideFontSize, setOverrideFontSize] = useState(null);
   const [overrideGutter, setOverrideGutter] = useState(null);
+  const [showPublishModal, setShowPublishModal] = useState(false);
+  const [flptmPublishing, setFlptmPublishing] = useState(false);
+  const [flptmPublishResult, setFlptmPublishResult] = useState(null);
   const printRequest = useRef(0);
 
   useEffect(() => {
@@ -276,36 +280,36 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const selectedTitles = useMemo(() => selectedChaptersList
     .map((ch) => ch.title || `Chapter ${ch.chapter_number}`), [selectedChaptersList]);
 
+  const flptmBaseName = useMemo(() => {
+    const slug = (s) => (s || 'fleshnote').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'fleshnote';
+    if (!chapterIdsPayload) return `${slug(projectTitle)}_book_${flptmMode}`;
+    if (selectedChaptersList.length === 1) {
+      const ch = selectedChaptersList[0];
+      return `${slug(projectTitle)}_${slug(ch.title || `ch${ch.chapter_number}`)}_${flptmMode}`;
+    }
+    return `${slug(projectTitle)}_${selectedChaptersList.length}ch_${flptmMode}`;
+  }, [projectTitle, chapterIdsPayload, selectedChaptersList, flptmMode]);
+
   const handleExport = useCallback(async () => {
     if (noChaptersSelected) return;
     setExporting(true);
     setResult(null);
     try {
       if (isFlptm) {
-        const slug = (s) => (s || 'fleshnote').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'fleshnote';
-        let baseName = `${slug(projectTitle)}_book_${flptmMode}`;
-        if (chapterIdsPayload) {
-          if (selectedChaptersList.length === 1) {
-            const ch = selectedChaptersList[0];
-            baseName = `${slug(projectTitle)}_${slug(ch.title || `ch${ch.chapter_number}`)}_${flptmMode}`;
-          } else {
-            baseName = `${slug(projectTitle)}_${selectedChaptersList.length}ch_${flptmMode}`;
-          }
-        }
         const res = await window.api.pentimentoExportFlptm({
           project_path: projectPath,
           chapter_id: null,
           chapter_ids: chapterIdsPayload,
           mode: flptmMode,
           format: flptmExt,
-          defaultName: baseName,
+          defaultName: flptmBaseName,
         });
         if (res?.status === 'cancelled') return;
         if (res?.status === 'ok') {
           setResult({
             type: 'success',
             filepath: res.path || '',
-            fallbackName: `${baseName}.${flptmExt}`,
+            fallbackName: `${flptmBaseName}.${flptmExt}`,
             message: t('exportModal.flptmSavedMeta', '{{size}} · {{sessions}} sessions', {
               size: fmtBytes(res.byte_size),
               sessions: res.sessions ?? 0,
@@ -328,7 +332,56 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     } finally {
       setExporting(false);
     }
-  }, [isFlptm, projectPath, projectTitle, chapterIdsPayload, selectedChaptersList, flptmMode, flptmExt, payload, noChaptersSelected, t]);
+  }, [isFlptm, projectPath, chapterIdsPayload, flptmMode, flptmExt, flptmBaseName, payload, noChaptersSelected, t]);
+
+  const handleUploadFlptm = useCallback(async () => {
+    if (flptmPublishing || noChaptersSelected || exporting) return;
+    setFlptmPublishing(true);
+    setFlptmPublishResult(null);
+    try {
+      const statusRes = await window.api.platformGetStatus?.();
+      if (!statusRes?.logged_in) {
+        const loginRes = await window.api.platformLogin?.();
+        if (loginRes?.status !== 'ok') {
+          if (loginRes?.status !== 'cancelled') {
+            setFlptmPublishResult({
+              type: 'error',
+              message: loginRes?.message || t('exportModal.flptmUploadLoginRequired', 'Sign in to fleshnote.org first.'),
+            });
+          }
+          return;
+        }
+      }
+      const res = await window.api.platformPublishFlptm?.({
+        project_path: projectPath,
+        chapter_ids: chapterIdsPayload,
+        mode: flptmMode,
+        filename: `${flptmBaseName}.flptm`,
+      });
+      if (res?.status === 'ok') {
+        const url = res.url || res.proof?.url || '';
+        setFlptmPublishResult({
+          type: 'success',
+          message: res.already_uploaded
+            ? t('exportModal.flptmAlreadyUploaded', 'Already uploaded')
+            : t('exportModal.flptmUploaded', 'Replay uploaded'),
+          url,
+        });
+      } else {
+        setFlptmPublishResult({
+          type: 'error',
+          message: res?.message || t('exportModal.flptmUploadFailed', 'Upload failed.'),
+        });
+      }
+    } catch (e) {
+      setFlptmPublishResult({
+        type: 'error',
+        message: e?.message || t('exportModal.flptmUploadFailed', 'Upload failed.'),
+      });
+    } finally {
+      setFlptmPublishing(false);
+    }
+  }, [flptmPublishing, noChaptersSelected, exporting, projectPath, chapterIdsPayload, flptmMode, flptmBaseName, t]);
 
   // Reading preview (HTML, EPUB, Markdown, text), debounced; a newer request cancels an older one
   useEffect(() => {
@@ -379,7 +432,10 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   }, [isOpen, projectPath]);
 
   // a finished export's message belongs to the settings it was made with
-  useEffect(() => { setResult((r) => (r && r.type === 'error' ? r : null)); }, [payload, flptmMode, flptmStandaloneHtml]);
+  useEffect(() => {
+    setResult((r) => (r && r.type === 'error' ? r : null));
+    setFlptmPublishResult(null);
+  }, [payload, flptmMode, flptmStandaloneHtml]);
 
   const contentModes = {
     prose: {
@@ -447,6 +503,16 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
             title={projectTitle} author={authorName} color={coverColor} initialCover={cover}
             onSaved={(c) => setCover(c)} onClose={() => setEditingCover(false)} />
         )}
+
+        <PlatformPublishModal
+          isOpen={showPublishModal}
+          onClose={() => setShowPublishModal(false)}
+          projectPath={projectPath}
+          projectConfig={projectConfig}
+          projectTitle={projectTitle}
+          selectedChapters={selectedChaptersList}
+          defaultFlptmMode={flptmMode}
+        />
 
         <div className="settings-header" style={{ padding: "20px 32px", borderBottom: "1px solid var(--border-subtle)", flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h1 style={{ fontSize: 24, fontWeight: 600, margin: 0, color: "var(--text-primary)" }}>{t('exportModal.title', "Export Project")}</h1>
@@ -729,23 +795,89 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
               }}>
                 {exporting ? t('exportModal.exportingBtn', "Exporting…") : t('exportModal.exportBtn', "Export .{{format}}", { format: isFlptm ? flptmExt : format })}
               </button>
-              {isFlptm && (
+              {isFlptm && !flptmStandaloneHtml && (
+                <>
+                  <button
+                    type="button"
+                    disabled={flptmPublishing || noChaptersSelected || exporting}
+                    onClick={handleUploadFlptm}
+                    style={{
+                      width: "100%",
+                      marginTop: 8,
+                      padding: "9px 16px",
+                      background: "transparent",
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: 0,
+                      color: (flptmPublishing || noChaptersSelected || exporting) ? "var(--text-tertiary)" : "var(--text-primary)",
+                      fontSize: 11,
+                      ...mono,
+                      cursor: (flptmPublishing || noChaptersSelected || exporting) ? "not-allowed" : "pointer",
+                      opacity: (flptmPublishing || noChaptersSelected || exporting) ? 0.55 : 1,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 8,
+                      letterSpacing: "0.04em",
+                    }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
+                      <circle cx="12" cy="12" r="10" />
+                      <line x1="2" y1="12" x2="22" y2="12" />
+                      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                    </svg>
+                    <span>
+                      {flptmPublishing
+                        ? t('exportModal.uploadingReplay', "Uploading…")
+                        : t('exportModal.uploadReplayFleshnote', "Upload replay to fleshnote.org")}
+                    </span>
+                  </button>
+                  {flptmPublishResult && (
+                    <div
+                      role="status"
+                      style={{
+                        marginTop: 8,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        fontSize: 11,
+                        ...mono,
+                        color: flptmPublishResult.type === 'error' ? 'var(--accent-red)' : 'var(--accent-green)',
+                      }}
+                    >
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {flptmPublishResult.message}
+                      </span>
+                      {flptmPublishResult.url && (
+                        <button
+                          type="button"
+                          onClick={() => window.api.platformOpenUrl?.(flptmPublishResult.url)}
+                          style={{ ...linkButton, color: 'var(--accent-amber)', textDecoration: 'underline', flexShrink: 0 }}
+                        >
+                          {t('exportModal.openUrl', "Open")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+              {chapters?.length > 0 && (
                 <button
                   type="button"
-                  disabled
-                  title={t('exportModal.publishFleshnoteOrgHint', 'Direct publishing of .flptm stories to the FleshNote web platform is coming in a future update.')}
+                  disabled={noChaptersSelected}
+                  onClick={() => setShowPublishModal(true)}
                   style={{
                     width: "100%",
                     marginTop: 8,
                     padding: "9px 16px",
                     background: "transparent",
-                    border: "1px dashed var(--border-subtle)",
+                    border: "1px solid var(--border-subtle)",
                     borderRadius: 0,
-                    color: "var(--text-tertiary)",
+                    color: noChaptersSelected ? "var(--text-tertiary)" : "var(--text-secondary)",
                     fontSize: 11,
                     ...mono,
-                    cursor: "not-allowed",
-                    opacity: 0.65,
+                    cursor: noChaptersSelected ? "not-allowed" : "pointer",
+                    opacity: noChaptersSelected ? 0.55 : 1,
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
@@ -753,12 +885,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                     letterSpacing: "0.04em",
                   }}
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="2" y1="12" x2="22" y2="12" />
-                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-                  </svg>
-                  <span>{t('exportModal.publishFleshnoteOrg', "Publish on fleshnote.org (Sometime in the future)")}</span>
+                  <span>{t('exportModal.publishChapters', "Publish chapters to fleshnote.org")}</span>
                 </button>
               )}
               {result && (

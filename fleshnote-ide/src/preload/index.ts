@@ -316,6 +316,17 @@ const api = {
     return () => ipcRenderer.removeListener('update-event', listener)
   },
 
+  // ── Platform (app.fleshnote.org) ───────────────────
+  platformGetStatus: () => ipcRenderer.invoke('platform:getStatus'),
+  platformLogin: () => ipcRenderer.invoke('platform:login'),
+  platformCancelLogin: () => ipcRenderer.invoke('platform:cancelLogin'),
+  platformLogout: () => ipcRenderer.invoke('platform:logout'),
+  platformListWorks: () => ipcRenderer.invoke('platform:listWorks'),
+  platformCreateWork: (payload) => ipcRenderer.invoke('platform:createWork', payload),
+  platformPublishFlptm: (payload) => ipcRenderer.invoke('platform:publishFlptm', payload),
+  platformPublishChapters: (payload) => ipcRenderer.invoke('platform:publishChapters', payload),
+  platformOpenUrl: (url) => ipcRenderer.invoke('platform:openUrl', url),
+
   // ── Window Controls ────────────────────────────────
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),

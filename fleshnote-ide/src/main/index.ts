@@ -8,6 +8,7 @@ import { spawn, ChildProcessWithoutNullStreams } from 'child_process'
 import { createServer, AddressInfo } from 'net'
 import { autoUpdater } from 'electron-updater'
 import { assetPathFromUrl, dialogStartPath, isSafeExternalUrl } from './guards'
+import { createPlatformAuth } from './platformAuth'
 
 let pythonProcess: ChildProcessWithoutNullStreams | null = null
 let backendStderr = ''
@@ -351,11 +352,15 @@ function destroySplash(): void {
 // ── Window ───────────────────────────────────────────────────────────────────
 
 let mainWindowRef: BrowserWindow | null = null
+let platformAuth: ReturnType<typeof createPlatformAuth> | null = null
 // Close handshake (see createWindow): webContents id → finish the close.
 const CLOSE_GRACE_MS = 3000
 const closeWaiters = new Map<number, () => void>()
 let appQuitting = false
-app.on('before-quit', () => { appQuitting = true })
+app.on('before-quit', () => {
+  appQuitting = true
+  platformAuth?.cancelLogin()
+})
 ipcMain.on('app:close-ready', (event) => closeWaiters.get(event.sender.id)?.())
 
 // Pentimento crash backup: writing ops the backend hasn't confirmed yet, kept on disk
@@ -609,6 +614,38 @@ app.whenReady().then(async () => {
   }
   setSplashPhase('Loading your workspace…')
   electronApp.setAppUserModelId('com.artfacility.fleshnote')
+
+  const auth = createPlatformAuth({
+    getAppVersion: () => app.getVersion(),
+    userDataPath: app.getPath('userData'),
+    backendPost
+  })
+  platformAuth = auth
+
+  // ── Platform (app.fleshnote.org) ───────────────────
+  ipcMain.handle('platform:getStatus', () => auth.getStatus())
+  ipcMain.handle('platform:login', (event) =>
+    auth.login(BrowserWindow.fromWebContents(event.sender) || mainWindowRef)
+  )
+  ipcMain.handle('platform:cancelLogin', () => auth.cancelLogin())
+  ipcMain.handle('platform:logout', () => auth.logout())
+  ipcMain.handle('platform:listWorks', () => auth.listWorks())
+  ipcMain.handle('platform:createWork', (_event, payload) => auth.createWork(payload))
+  ipcMain.handle('platform:publishFlptm', (_event, payload) => auth.publishFlptm(payload))
+  ipcMain.handle('platform:publishChapters', (_event, payload) => auth.publishChapters(payload))
+  ipcMain.handle('platform:openUrl', async (_event, url) => {
+    if (typeof url === 'string' && url.startsWith(auth.baseUrl) && isSafeExternalUrl(url)) {
+      try {
+        if (new URL(url).origin === new URL(auth.baseUrl).origin) {
+          await shell.openExternal(url)
+          return true
+        }
+      } catch {
+        return false
+      }
+    }
+    return false
+  })
 
   // ── Global Config ──────────────────────────────────
   ipcMain.handle('api:getGlobalConfig', () => getGlobalConfig())
@@ -1891,6 +1928,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('will-quit', () => {
+  platformAuth?.cancelLogin()
   if (pythonProcess) {
     pythonProcess.kill('SIGKILL')
     pythonProcess = null
