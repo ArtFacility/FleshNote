@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { editorHtmlToFolioBody } from '../utils/folioBody'
+import { matchChaptersToRemote, parsePlatformLink } from '../utils/platformSync'
 
 const FALLBACK_GENRES = [
   'fantasy', 'science_fiction', 'romance', 'mystery', 'thriller', 'horror',
@@ -21,20 +22,6 @@ function normalizeOption(item) {
   }
   const id = item?.id ?? ''
   return { id, label: item?.label || id }
-}
-
-function parsePlatformLink(raw) {
-  if (!raw) return { work_id: '', entries: {} }
-  try {
-    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw
-    if (obj && typeof obj === 'object') {
-      return {
-        work_id: obj.work_id ? String(obj.work_id) : '',
-        entries: obj.entries && typeof obj.entries === 'object' ? obj.entries : {},
-      }
-    }
-  } catch { /* ignore malformed config */ }
-  return { work_id: '', entries: {} }
 }
 
 function slugify(s) {
@@ -103,6 +90,11 @@ export default function PlatformPublishModal({
   const [publishing, setPublishing] = useState(false)
   const [publishError, setPublishError] = useState('')
   const [publishResult, setPublishResult] = useState(null)
+
+  const [remoteLoading, setRemoteLoading] = useState(false)
+  const [remoteEntries, setRemoteEntries] = useState([])
+  const [actions, setActions] = useState({})
+  const remoteReqRef = useRef(0)
 
   const genreOptions = useMemo(() => {
     const raw = taxonomy?.genres?.length ? taxonomy.genres : FALLBACK_GENRES
@@ -176,9 +168,8 @@ export default function PlatformPublishModal({
       let currentLink = parsePlatformLink(projectConfig?.platform_link)
       try {
         const freshCfg = await window.api.getProjectConfig?.(projectPath)
-        if (freshCfg?.platform_link !== undefined) {
-          currentLink = parsePlatformLink(freshCfg.platform_link)
-        }
+        const rawLink = freshCfg?.config?.platform_link ?? freshCfg?.platform_link ?? projectConfig?.platform_link
+        currentLink = parsePlatformLink(rawLink)
       } catch { /* fallback to prop */ }
       if (!alive) return
       setSavedLink(currentLink)
@@ -197,6 +188,63 @@ export default function PlatformPublishModal({
 
     return () => { alive = false }
   }, [isOpen, projectPath])
+
+  useEffect(() => {
+    if (!isOpen || !status?.logged_in || workMode !== 'existing' || !selectedWorkId) {
+      setRemoteEntries([])
+      setRemoteLoading(false)
+      return
+    }
+    let alive = true
+    const reqId = ++remoteReqRef.current
+    if (!window.api.platformGetWork) {
+      setRemoteEntries([])
+      setRemoteLoading(false)
+      return
+    }
+    setRemoteLoading(true)
+    ;(async () => {
+      try {
+        const res = await window.api.platformGetWork(selectedWorkId)
+        if (!alive || reqId !== remoteReqRef.current) return
+        if (res?.status === 'ok') {
+          setRemoteEntries(Array.isArray(res.work?.entries) ? res.work.entries : [])
+        } else {
+          setRemoteEntries([])
+        }
+      } catch {
+        if (alive && reqId === remoteReqRef.current) setRemoteEntries([])
+      } finally {
+        if (alive && reqId === remoteReqRef.current) setRemoteLoading(false)
+      }
+    })()
+    return () => { alive = false }
+  }, [isOpen, status?.logged_in, workMode, selectedWorkId])
+
+  const matches = useMemo(() => {
+    if (workMode !== 'existing') {
+      return (selectedChapters || []).map((ch) => ({
+        ch,
+        status: 'new',
+        remoteEntry: null,
+        defaultAction: 'create',
+      }))
+    }
+    return matchChaptersToRemote(selectedChapters, remoteEntries, savedLink, selectedWorkId)
+  }, [workMode, selectedChapters, remoteEntries, savedLink, selectedWorkId])
+
+  useEffect(() => {
+    const nextActions = {}
+    for (const m of matches) {
+      nextActions[String(m.ch.id)] = m.defaultAction
+    }
+    setActions(nextActions)
+  }, [matches])
+
+  const activeMatches = useMemo(
+    () => matches.filter((m) => (actions[String(m.ch.id)] ?? m.defaultAction) !== 'skip'),
+    [matches, actions]
+  )
 
   if (!isOpen) return null
 
@@ -233,7 +281,7 @@ export default function PlatformPublishModal({
   }
 
   const handlePublish = async () => {
-    if (publishing || selectedChapters.length === 0) return
+    if (publishing || loadingWorks || remoteLoading || activeMatches.length === 0) return
     if (workMode === 'new' && !newTitle.trim()) {
       setPublishError(t('platformPublish.titleRequired', 'Enter a project title.'))
       return
@@ -267,17 +315,20 @@ export default function PlatformPublishModal({
         setSelectedWorkId(targetWorkId)
       }
 
-      const isSameLinkedWork = savedLink.work_id && String(savedLink.work_id) === String(targetWorkId)
       const entriesPayload = []
+      const titleByLocalId = new Map()
 
-      for (const ch of selectedChapters) {
+      for (const m of activeMatches) {
+        const ch = m.ch
+        const action = actions[String(ch.id)] ?? m.defaultAction
         const loaded = await window.api.loadChapterContent?.(projectPath, ch.id)
         const body = editorHtmlToFolioBody(loaded?.content || '')
-        const existingEntryId = isSameLinkedWork ? savedLink.entries?.[String(ch.id)] : null
+        const chTitle = ch.title || `Chapter ${ch.chapter_number}`
+        titleByLocalId.set(String(ch.id), chTitle)
         entriesPayload.push({
           local_id: ch.id,
-          entry_id: existingEntryId || null,
-          title: ch.title || `Chapter ${ch.chapter_number}`,
+          entry_id: action === 'update' && m.remoteEntry?.id ? m.remoteEntry.id : null,
+          title: chTitle,
           body,
         })
       }
@@ -298,15 +349,36 @@ export default function PlatformPublishModal({
       }
 
       const finalWorkId = String(pubRes.work_id || targetWorkId)
-      const mergedEntries = savedLink.work_id === finalWorkId ? { ...savedLink.entries } : {}
+      const mergedEntries =
+        savedLink.work_id && String(savedLink.work_id) === finalWorkId ? { ...savedLink.entries } : {}
+      const nowIso = new Date().toISOString()
       for (const item of pubRes.entries || []) {
         if (item?.local_id != null && item?.entry_id) {
-          mergedEntries[String(item.local_id)] = item.entry_id
+          const localKey = String(item.local_id)
+          mergedEntries[localKey] = {
+            entry_id: String(item.entry_id),
+            synced_at: item.updated_at || nowIso,
+            title: titleByLocalId.get(localKey) || '',
+          }
         }
       }
       const nextLink = { work_id: finalWorkId, entries: mergedEntries }
       await window.api.updateProjectConfig?.(projectPath, 'platform_link', JSON.stringify(nextLink), 'json')
       setSavedLink(nextLink)
+
+      if (window.api.platformGetWork) {
+        const reqId = ++remoteReqRef.current
+        try {
+          const refreshed = await window.api.platformGetWork(finalWorkId)
+          if (reqId === remoteReqRef.current && refreshed?.status === 'ok') {
+            setRemoteEntries(Array.isArray(refreshed.work?.entries) ? refreshed.work.entries : [])
+          }
+        } catch {
+          /* ignore refresh failure */
+        } finally {
+          if (reqId === remoteReqRef.current) setRemoteLoading(false)
+        }
+      }
 
       const warnings = (pubRes.entries || []).map((e) => e?.warning).filter(Boolean)
       setPublishResult({
@@ -322,7 +394,14 @@ export default function PlatformPublishModal({
     }
   }
 
-  const isSameLinkedWork = workMode === 'existing' && savedLink.work_id && String(savedLink.work_id) === String(selectedWorkId)
+  const hasConflictOverwrite = matches.some(
+    (m) => m.status === 'conflict' && (actions[String(m.ch.id)] ?? m.defaultAction) === 'update'
+  )
+  const hasSkippedMatch = matches.some(
+    (m) =>
+      (m.status === 'conflict' || m.status === 'title_match') &&
+      (actions[String(m.ch.id)] ?? m.defaultAction) === 'skip'
+  )
   const proofModeLabels = {
     verifiable: t('pentimento.flptmModeVerifiable', 'Verifiable Full'),
     censored_verifiable: t('pentimento.flptmModeCensoredVerifiable', 'Censored + Receipts'),
@@ -544,17 +623,82 @@ export default function PlatformPublishModal({
 
               {/* Selected chapters */}
               <div>
-                <div style={{ ...labelStyle, marginBottom: 6 }}>
-                  {t('platformPublish.chaptersLabel', 'Chapters')} ({selectedChapters.length})
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <span style={{ ...labelStyle, marginBottom: 0 }}>
+                    {t('platformPublish.chaptersLabel', 'Chapters')} ({activeMatches.length}/{selectedChapters.length})
+                  </span>
+                  {remoteLoading && (
+                    <span style={{ color: 'var(--text-tertiary)', fontSize: 10, ...mono }}>
+                      {t('platformPublish.loadingChapters', 'Checking remote chapters…')}
+                    </span>
+                  )}
                 </div>
-                <div style={{ border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-deep)', maxHeight: 170, overflowY: 'auto' }}>
+
+                {hasConflictOverwrite && (
+                  <div
+                    role="alert"
+                    style={{
+                      marginBottom: 8,
+                      padding: '8px 10px',
+                      border: '1px solid var(--accent-amber)',
+                      backgroundColor: 'var(--accent-amber-dim)',
+                      color: 'var(--accent-amber)',
+                      fontSize: 11,
+                      ...mono,
+                    }}
+                  >
+                    {t('platformPublish.conflictOverwriteWarning', 'Overwriting chapters edited on fleshnote.org.')}
+                  </div>
+                )}
+                {!hasConflictOverwrite && hasSkippedMatch && (
+                  <div
+                    style={{
+                      marginBottom: 8,
+                      padding: '8px 10px',
+                      border: '1px solid var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-secondary)',
+                      fontSize: 11,
+                      ...mono,
+                    }}
+                  >
+                    {t('platformPublish.skippedMatchInfo', 'Matched chapters are skipped unless set to Overwrite.')}
+                  </div>
+                )}
+
+                <div style={{ border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-deep)', maxHeight: 200, overflowY: 'auto' }}>
                   {selectedChapters.length === 0 ? (
                     <div style={{ padding: 12, color: 'var(--text-tertiary)', fontSize: 12 }}>
                       {t('platformPublish.noChapters', 'No chapters selected.')}
                     </div>
                   ) : (
-                    selectedChapters.map((ch) => {
-                      const isUpdate = Boolean(isSameLinkedWork && savedLink.entries?.[String(ch.id)])
+                    matches.map((m) => {
+                      const ch = m.ch
+                      const action = actions[String(ch.id)] ?? m.defaultAction
+                      const words = m.remoteEntry?.words || 0
+
+                      let pillText = t('platformPublish.statusNew', 'New')
+                      let pillBorder = 'var(--border-subtle)'
+                      let pillColor = 'var(--text-tertiary)'
+
+                      if (m.status === 'linked') {
+                        pillText = words > 0
+                          ? t('platformPublish.statusLinkedWords', 'Linked · {{words}}w', { words })
+                          : t('platformPublish.statusLinked', 'Linked')
+                        pillBorder = 'var(--accent-green)'
+                        pillColor = 'var(--accent-green)'
+                      } else if (m.status === 'title_match') {
+                        pillText = words > 0
+                          ? t('platformPublish.statusTitleMatchWords', 'Exists on web · {{words}}w', { words })
+                          : t('platformPublish.statusTitleMatch', 'Exists on web')
+                        pillBorder = 'var(--border-subtle)'
+                        pillColor = 'var(--text-secondary)'
+                      } else if (m.status === 'conflict') {
+                        pillText = t('platformPublish.statusConflictWords', 'Edited on web · {{words}}w', { words })
+                        pillBorder = 'var(--accent-amber)'
+                        pillColor = 'var(--accent-amber)'
+                      }
+
                       return (
                         <div
                           key={ch.id}
@@ -562,12 +706,23 @@ export default function PlatformPublishModal({
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            gap: 10,
-                            padding: '7px 12px',
+                            gap: 8,
+                            padding: '7px 10px',
                             borderBottom: '1px solid var(--border-subtle)',
+                            opacity: action === 'skip' ? 0.65 : 1,
                           }}
                         >
-                          <span style={{ fontSize: 12, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <span
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 12,
+                              color: 'var(--text-primary)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
                             {ch.title || `Chapter ${ch.chapter_number}`}
                           </span>
                           <span
@@ -575,15 +730,59 @@ export default function PlatformPublishModal({
                               fontSize: 9,
                               ...mono,
                               textTransform: 'uppercase',
-                              letterSpacing: '0.06em',
+                              letterSpacing: '0.05em',
                               padding: '2px 6px',
                               flexShrink: 0,
-                              border: `1px solid ${isUpdate ? 'var(--accent-amber)' : 'var(--border-subtle)'}`,
-                              color: isUpdate ? 'var(--accent-amber)' : 'var(--text-tertiary)',
+                              border: `1px solid ${pillBorder}`,
+                              color: pillColor,
                             }}
                           >
-                            {isUpdate ? t('platformPublish.tagUpdate', 'Update') : t('platformPublish.tagNew', 'New')}
+                            {pillText}
                           </span>
+                          <select
+                            aria-label={ch.title || `Chapter ${ch.chapter_number}`}
+                            value={action}
+                            onChange={(e) => {
+                              const val = e.target.value
+                              setActions((prev) => ({ ...prev, [String(ch.id)]: val }))
+                            }}
+                            style={{
+                              padding: '3px 6px',
+                              backgroundColor: 'var(--bg-elevated)',
+                              border: '1px solid var(--border-subtle)',
+                              borderRadius: 0,
+                              color: 'var(--text-primary)',
+                              ...mono,
+                              fontSize: 10,
+                              flexShrink: 0,
+                              outline: 'none',
+                            }}
+                          >
+                            {m.remoteEntry ? (
+                              <>
+                                <option value="update">
+                                  {m.status === 'conflict' || m.status === 'title_match'
+                                    ? t('platformPublish.actionOverwrite', 'Overwrite existing')
+                                    : t('platformPublish.actionUpdate', 'Update existing')}
+                                </option>
+                                <option value="create">
+                                  {t('platformPublish.actionCreateNew', 'Upload as new')}
+                                </option>
+                                <option value="skip">
+                                  {t('platformPublish.actionSkip', 'Skip')}
+                                </option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="create">
+                                  {t('platformPublish.actionNewDraft', 'New draft')}
+                                </option>
+                                <option value="skip">
+                                  {t('platformPublish.actionSkip', 'Skip')}
+                                </option>
+                              </>
+                            )}
+                          </select>
                         </div>
                       )
                     })
@@ -708,15 +907,15 @@ export default function PlatformPublishModal({
           {status?.logged_in && (
             <button
               type="button"
-              disabled={publishing || loadingWorks || selectedChapters.length === 0}
+              disabled={publishing || loadingWorks || remoteLoading || activeMatches.length === 0}
               onClick={handlePublish}
               style={{
                 padding: '9px 18px',
-                backgroundColor: (publishing || loadingWorks || selectedChapters.length === 0) ? 'var(--bg-elevated)' : 'var(--accent-amber)',
+                backgroundColor: (publishing || loadingWorks || remoteLoading || activeMatches.length === 0) ? 'var(--bg-elevated)' : 'var(--accent-amber)',
                 border: 'none',
                 borderRadius: 0,
-                color: (publishing || loadingWorks || selectedChapters.length === 0) ? 'var(--text-tertiary)' : 'var(--bg-deep)',
-                cursor: (publishing || loadingWorks || selectedChapters.length === 0) ? 'not-allowed' : 'pointer',
+                color: (publishing || loadingWorks || remoteLoading || activeMatches.length === 0) ? 'var(--text-tertiary)' : 'var(--bg-deep)',
+                cursor: (publishing || loadingWorks || remoteLoading || activeMatches.length === 0) ? 'not-allowed' : 'pointer',
                 ...mono,
                 fontSize: 11,
                 fontWeight: 600,

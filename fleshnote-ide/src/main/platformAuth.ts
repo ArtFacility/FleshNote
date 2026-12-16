@@ -53,6 +53,14 @@ export interface PublishEntryInput {
   entry_id?: string | null
 }
 
+export interface PlatformProof {
+  id?: string
+  chapters?: unknown
+  link_active?: unknown
+  public_id?: unknown
+  [key: string]: unknown
+}
+
 export interface PlatformManager {
   readonly baseUrl: string
   getStatus: () => Promise<PlatformStatusResult>
@@ -62,19 +70,31 @@ export interface PlatformManager {
   listWorks: () => Promise<
     { status: 'ok'; works: unknown; taxonomy: unknown } | PlatformErrorResult
   >
+  getWork: (workId: string) => Promise<{ status: 'ok'; work: unknown } | PlatformErrorResult>
   createWork: (payload: {
     title: string
     genre_main?: string
     language?: string
     format?: string
   }) => Promise<{ status: 'ok'; work: unknown } | PlatformErrorResult>
+  listProofs: () => Promise<
+    { status: 'ok'; proofs: unknown[]; pool: unknown; handle: string } | PlatformErrorResult
+  >
+  updateProof: (payload: {
+    proof_id: string
+    link_active?: boolean
+    on_profile?: boolean
+  }) => Promise<
+    { status: 'ok'; proof: PlatformProof | null; public_url: string | null } | PlatformErrorResult
+  >
+  deleteProof: (proofId: string) => Promise<{ status: 'ok' } | PlatformErrorResult>
   uploadFlptmBuffer: (
     buf: Buffer,
     filename?: string
   ) => Promise<
     | {
         status: 'ok'
-        proof: { id?: string; chapters?: unknown } | null
+        proof: PlatformProof | null
         already_uploaded: boolean
         url: string | null
       }
@@ -85,12 +105,19 @@ export interface PlatformManager {
     chapter_ids?: Array<string | number> | null
     mode?: string
     filename?: string
+    link_active?: boolean
+    on_profile?: boolean
+    replace_proof_id?: string | null
   }) => Promise<
     | {
         status: 'ok'
-        proof: { id?: string; chapters?: unknown } | null
+        proof: PlatformProof | null
         already_uploaded: boolean
+        replaced: boolean
         url: string | null
+        public_url: string | null
+        share_warning?: string
+        replace_warning?: string
       }
     | PlatformErrorResult
   >
@@ -110,9 +137,10 @@ export interface PlatformManager {
           local_id: string | number
           entry_id: string
           created: boolean
+          updated_at: string | null
           warning?: string
         }>
-        proof: { id?: string; chapters?: unknown } | null
+        proof: PlatformProof | null
         proof_url: string | null
       }
     | PlatformErrorResult
@@ -685,6 +713,23 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
     }
   }
 
+  async function getWork(
+    workId: string
+  ): Promise<{ status: 'ok'; work: unknown } | PlatformErrorResult> {
+    try {
+      const res = await authedFetch(`/api/works/${encodeURIComponent(workId)}`)
+      const data = await safeJson(res)
+      if (!res.ok) return mapPlatformError(res.status, data)
+      return { status: 'ok' as const, work: data }
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
   async function createWork({
     title,
     genre_main,
@@ -723,13 +768,100 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
     }
   }
 
+  function computePublicUrl(proof: PlatformProof | null): string | null {
+    return proof?.link_active && typeof proof?.public_id === 'string' && proof.public_id
+      ? `${baseUrl}/p/${proof.public_id}`
+      : null
+  }
+
+  async function listProofs(): Promise<
+    { status: 'ok'; proofs: unknown[]; pool: unknown; handle: string } | PlatformErrorResult
+  > {
+    try {
+      const res = await authedFetch('/api/proofs')
+      const data = (await safeJson(res)) as {
+        proofs?: unknown
+        pool?: unknown
+        handle?: unknown
+      } | null
+      if (!res.ok) return mapPlatformError(res.status, data)
+      return {
+        status: 'ok' as const,
+        proofs: Array.isArray(data?.proofs) ? data.proofs : [],
+        pool: data?.pool ?? null,
+        handle: typeof data?.handle === 'string' ? data.handle : ''
+      }
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
+  async function updateProof({
+    proof_id,
+    link_active,
+    on_profile
+  }: {
+    proof_id: string
+    link_active?: boolean
+    on_profile?: boolean
+  }): Promise<
+    { status: 'ok'; proof: PlatformProof | null; public_url: string | null } | PlatformErrorResult
+  > {
+    try {
+      const res = await authedFetch(`/api/proofs/${encodeURIComponent(proof_id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(typeof link_active === 'boolean' ? { link_active } : {}),
+          ...(typeof on_profile === 'boolean' ? { on_profile } : {})
+        })
+      })
+      const data = (await safeJson(res)) as { proof?: PlatformProof | null } | null
+      if (!res.ok) return mapPlatformError(res.status, data)
+      const proof = data?.proof ?? null
+      return {
+        status: 'ok' as const,
+        proof,
+        public_url: computePublicUrl(proof)
+      }
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
+  async function deleteProof(proofId: string): Promise<{ status: 'ok' } | PlatformErrorResult> {
+    try {
+      const res = await authedFetch(`/api/proofs/${encodeURIComponent(proofId)}`, {
+        method: 'DELETE'
+      })
+      if (res.status === 204 || res.status === 200) {
+        return { status: 'ok' as const }
+      }
+      return mapPlatformError(res.status, await safeJson(res))
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
   async function uploadFlptmBuffer(
     buf: Buffer,
     filename = 'export.flptm'
   ): Promise<
     | {
         status: 'ok'
-        proof: { id?: string; chapters?: unknown } | null
+        proof: PlatformProof | null
         already_uploaded: boolean
         url: string | null
       }
@@ -747,7 +879,7 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
         headers: { 'Content-Type': mp.contentType },
         body: new Uint8Array(mp.body)
       })
-      const data = (await safeJson(res)) as { proof?: { id?: string; chapters?: unknown } } | null
+      const data = (await safeJson(res)) as { proof?: PlatformProof } | null
       if (res.status === 201 || (res.status === 409 && data?.proof)) {
         const proof = data?.proof ?? null
         const proofId = proof?.id
@@ -772,18 +904,28 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
     project_path,
     chapter_ids,
     mode,
-    filename
+    filename,
+    link_active,
+    on_profile,
+    replace_proof_id
   }: {
     project_path: string
     chapter_ids?: Array<string | number> | null
     mode?: string
     filename?: string
+    link_active?: boolean
+    on_profile?: boolean
+    replace_proof_id?: string | null
   }): Promise<
     | {
         status: 'ok'
-        proof: { id?: string; chapters?: unknown } | null
+        proof: PlatformProof | null
         already_uploaded: boolean
+        replaced: boolean
         url: string | null
+        public_url: string | null
+        share_warning?: string
+        replace_warning?: string
       }
     | PlatformErrorResult
   > {
@@ -812,7 +954,50 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
         /* ignore */
       }
     }
-    return await uploadFlptmBuffer(buf, filename || 'replay.flptm')
+    const up = await uploadFlptmBuffer(buf, filename || 'replay.flptm')
+    if (up.status !== 'ok') {
+      return up
+    }
+
+    let proof = up.proof
+    const alreadyUploaded = up.already_uploaded
+    const url = up.url
+
+    let shareWarning: string | undefined
+    if ((typeof link_active === 'boolean' || typeof on_profile === 'boolean') && proof?.id) {
+      const upd = await updateProof({ proof_id: proof.id, link_active, on_profile })
+      if (upd.status === 'ok') {
+        if (upd.proof) {
+          proof = upd.proof
+        }
+      } else {
+        shareWarning = upd.message
+      }
+    }
+
+    const publicUrl = computePublicUrl(proof)
+
+    let replaced = false
+    let replaceWarning: string | undefined
+    if (replace_proof_id && proof?.id && replace_proof_id !== proof.id) {
+      const del = await deleteProof(replace_proof_id)
+      if (del.status === 'ok') {
+        replaced = true
+      } else {
+        replaceWarning = del.message
+      }
+    }
+
+    return {
+      status: 'ok' as const,
+      proof,
+      already_uploaded: alreadyUploaded,
+      replaced: Boolean(replaced),
+      url,
+      public_url: publicUrl,
+      ...(shareWarning ? { share_warning: shareWarning } : {}),
+      ...(replaceWarning ? { replace_warning: replaceWarning } : {})
+    }
   }
 
   async function publishChapters({
@@ -838,9 +1023,10 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
           local_id: string | number
           entry_id: string
           created: boolean
+          updated_at: string | null
           warning?: string
         }>
-        proof: { id?: string; chapters?: unknown } | null
+        proof: PlatformProof | null
         proof_url: string | null
       }
     | PlatformErrorResult
@@ -853,7 +1039,7 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
       }
     }
 
-    let proof: { id?: string; chapters?: unknown } | null = null
+    let proof: PlatformProof | null = null
     let proofUrl: string | null = null
     if (attach_proof) {
       const up = await publishFlptm({
@@ -874,6 +1060,7 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
       local_id: string | number
       entry_id: string
       created: boolean
+      updated_at: string | null
       warning?: string
     }> = []
 
@@ -905,7 +1092,7 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
           })
         }
 
-        const savedData = (await safeJson(savedRes)) as { id?: string } | null
+        const savedData = (await safeJson(savedRes)) as { id?: string; updated_at?: string } | null
         if (!savedRes.ok || typeof savedData?.id !== 'string') {
           return mapPlatformError(savedRes.status, savedData)
         }
@@ -940,6 +1127,7 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
           local_id: entry.local_id,
           entry_id: savedData.id,
           created,
+          updated_at: typeof savedData.updated_at === 'string' ? savedData.updated_at : null,
           ...(warning ? { warning } : {})
         })
       }
@@ -970,7 +1158,11 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
     cancelLogin,
     logout,
     listWorks,
+    getWork,
     createWork,
+    listProofs,
+    updateProof,
+    deleteProof,
     uploadFlptmBuffer,
     publishFlptm,
     publishChapters
