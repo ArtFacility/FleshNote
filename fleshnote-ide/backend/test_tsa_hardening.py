@@ -18,6 +18,7 @@ backend_dir = os.path.dirname(os.path.abspath(__file__))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+import test_00_tsa_guard  # noqa: F401, E402
 import db_setup
 import tsa_client
 from routes import pentimento
@@ -271,29 +272,35 @@ class TestReceiptStateMachine(unittest.TestCase):
         self.assertEqual(row["status"], "anchored")
 
     def test_anchor_lock_prevents_overlap(self):
-        pentimento._ANCHOR_LOCK.acquire()
-        try:
-            t = threading.Thread(target=pentimento._spawn_anchor,
-                                 args=(self.project, "r-1"), daemon=True)
-            t.start()
-            t.join(timeout=5)
-            # skipped while the lock is held — receipt untouched
-            row = self.cur.execute(
-                "SELECT attempts FROM server_receipts WHERE id='r-1'").fetchone()
-            self.assertEqual(row["attempts"], 0)
-        finally:
+        called = threading.Event()
+
+        def _stub(*args, **kwargs):
+            called.set()
+            raise urllib.error.URLError("offline stub")
+
+        with mock.patch.object(tsa_client, "anchor_hash", side_effect=_stub) as stub:
+            pentimento._ANCHOR_LOCK.acquire()
+            try:
+                pentimento._spawn_anchor(self.project, "r-1")
+                time.sleep(0.1)
+                # skipped while the lock is held — receipt untouched
+                row = self.cur.execute(
+                    "SELECT attempts FROM server_receipts WHERE id='r-1'").fetchone()
+                self.assertEqual(row["attempts"], 0)
+                self.assertEqual(stub.call_count, 0)
+            finally:
+                pentimento._ANCHOR_LOCK.release()
+
+            # with the lock free, the pass runs cleanly against the offline stub
+            pentimento._spawn_anchor(self.project, "r-1")
+            self.assertTrue(called.wait(timeout=5))
+            # Wait for _process_receipt to commit and close its SQLite connection
+            pentimento._ANCHOR_LOCK.acquire()
             pentimento._ANCHOR_LOCK.release()
-        # with the lock free, the pass runs (anchor_hash will fail fast on the
-        # unreachable default TSA — fine, attempts bumps either way)
-        pentimento._spawn_anchor(self.project, "r-1")
-        deadline = time.time() + 10
-        while time.time() < deadline:
+            self.assertEqual(stub.call_count, 1)
             row = self.cur.execute(
                 "SELECT attempts FROM server_receipts WHERE id='r-1'").fetchone()
-            if row["attempts"] >= 1:
-                break
-            time.sleep(0.05)
-        self.assertGreaterEqual(row["attempts"], 1)
+            self.assertGreaterEqual(row["attempts"], 1)
 
 
 if __name__ == "__main__":

@@ -112,6 +112,8 @@ jobs:
 
       - name: Run backend tests
         working-directory: fleshnote-ide/backend
+        env:
+          FLESHNOTE_BLOCK_LIVE_TSA: "1"
         run: python -m pytest -q test_*.py
 
       - name: Install frontend dependencies

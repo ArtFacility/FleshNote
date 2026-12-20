@@ -17,6 +17,7 @@ import time
 import struct
 import urllib.request
 import urllib.error
+import urllib.parse
 
 DEFAULT_TSA_URL = os.environ.get("FLESHNOTE_TSA_URL", "https://api.fleshnote.org/tsa")
 DEFAULT_EXTERNAL_TSA_URL = os.environ.get("FLESHNOTE_EXTERNAL_TSA_URL", "https://freetsa.org/tsr")
@@ -54,8 +55,27 @@ def _read_capped(resp, max_total_seconds):
             raise ValueError("TSA response timed out")
 
 
+def _is_loopback_url(url):
+    """Return True if url points to a loopback address (safe for local test servers)."""
+    try:
+        host = (urllib.parse.urlparse(url or "").hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _check_live_tsa_allowed(url):
+    """Block outbound requests to non-loopback TSA hosts when test guard is active."""
+    if os.environ.get("FLESHNOTE_BLOCK_LIVE_TSA") == "1" and not _is_loopback_url(url):
+        raise RuntimeError(f"Live TSA network request blocked in tests: {url}")
+
+
 def _config_dir():
     """Device-local (not project-local) config dir for the TSA device token."""
+    override = os.environ.get("FLESHNOTE_TSA_CONFIG_DIR")
+    if override:
+        os.makedirs(override, exist_ok=True)
+        return override
     appdata = os.environ.get("APPDATA")
     base = os.path.join(appdata, "FleshNote") if appdata else os.path.expanduser("~/.fleshnote")
     os.makedirs(base, exist_ok=True)
@@ -85,6 +105,7 @@ def anchor_hash(anchored_hash, previous_hash=None, tsa_url=None):
     The server never learns anything beyond two hashes and a random token.
     """
     base = (tsa_url or DEFAULT_TSA_URL).rstrip("/")
+    _check_live_tsa_allowed(base)
     payload = json.dumps({
         "anchored_hash": anchored_hash,
         "previous_hash": previous_hash,
@@ -163,6 +184,7 @@ def external_tsa_token(anchored_hash, url=None):
     digest = bytes.fromhex(anchored_hash)
     req_der = _build_timestamp_req(digest)
     base = (url or DEFAULT_EXTERNAL_TSA_URL).rstrip("/")
+    _check_live_tsa_allowed(base)
     req = urllib.request.Request(
         base, data=req_der,
         headers={"Content-Type": "application/timestamp-query",
