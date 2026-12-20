@@ -13,6 +13,8 @@ import {
   wordIndexArray,
   insCharFinalPositions,
   buildTransitionWpmKeys,
+  buildMidSessionFrames,
+  injectSnapshotlessSessions,
   deriveSrcTallies,
   formatReplaySnapshotLabel,
   applyKamikazeReplay,
@@ -282,6 +284,12 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           focus: focusMeta,
         })
       }
+      const statesWithZeroNet = injectSnapshotlessSessions(states, sessions, opsBySession, {
+        deviceFilter,
+        resolveFocus: (s) => resolveFocusMeta(s, t),
+      })
+      states.length = 0
+      states.push(...statesWithZeroNet)
       const openSess = (deviceFilter === 'all' || deviceFilter === currentDevice)
         ? [...sessions].reverse().find(s => !s.session_hash && (!s.device_id || s.device_id === currentDevice))
         : null
@@ -302,7 +310,7 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
       const isStartFrame = (idx) => {
         const snap = states[idx]
         const next = states[idx + 1]
-        return !snap?.isLive && next && !next.isLive && effSessionIds[idx] && effSessionIds[idx] === effSessionIds[idx + 1]
+        return !snap?.isLive && snap?.kind !== 'mid' && next && !next.isLive && effSessionIds[idx] && effSessionIds[idx] === effSessionIds[idx + 1]
       }
 
       // Per-paragraph provenance tallies per session: para -> { h, p, m } inserted
@@ -339,12 +347,111 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
         if (devId) lastDevice = devId
       }
       if (states.length > 0) {
+        const compileSubTargets = (startParas, subTargets, effSid, sessFocus, isStart, snapHtml) => {
+          let cur = [...startParas]
+          let pasteBannerShown = false
+          let pastedWords = 0
+          let focusMetaForStep = isStart ? null : (sessFocus || null)
+          const compiled = []
+
+          for (const sub of subTargets) {
+            const chunks = diffParagraphs(cur.join('\n'), sub.lines.join('\n'))
+            let txSteps = []
+            const nextParas = []
+            let idx = 0
+            for (const ch of chunks) {
+              if (ch.type === 'same') { nextParas.push(ch.text); idx++ }
+              else if (ch.type === 'mod') {
+                const { edits, addedText, removedText } = inlineChange(ch.before, ch.after)
+                const blockIdx = sub.lineToBlock[idx] ?? idx
+                txSteps.push({ type: 'edit', kind: 'mod', index: idx, edits, deletedWords: countWords(removedText), _added: addedText, _before: ch.before, _tally: tallyFor(effSid, blockIdx) })
+                nextParas.push(ch.after); idx++
+              } else if (ch.type === 'add') {
+                const { edits, addedText } = inlineChange('', ch.text)
+                const blockIdx = sub.lineToBlock[idx] ?? idx
+                txSteps.push({ type: 'edit', kind: 'add', index: idx, edits, deletedWords: 0, _added: addedText, _tally: tallyFor(effSid, blockIdx) })
+                nextParas.push(ch.text); idx++
+              } else if (ch.type === 'del') {
+                const { edits } = inlineChange(ch.text, '')
+                txSteps.push({ type: 'edit', kind: 'del', index: idx, edits, deletedWords: countWords(ch.text) })
+              }
+            }
+
+            if (!isStart && !sub.isMid && sessFocus?.mode === 'kamikaze') {
+              const kami = applyKamikazeReplay(txSteps, sub.opsSlice, cur, sub.lineToBlock)
+              txSteps = kami.steps
+              if (kami.kamikazeDeletedWords > 0 && focusMetaForStep) {
+                focusMetaForStep = { ...focusMetaForStep, kamikazeDeletedWords: kami.kamikazeDeletedWords }
+              }
+            }
+
+            if (!isStart) {
+              const pasted = applyPasteReplay(txSteps, sub.opsSlice)
+              txSteps = pasted.steps
+              pastedWords += pasted.pastedWords
+              if (pasteBannerShown) {
+                for (const st of txSteps) {
+                  if (st.edits?.length) st.edits = st.edits.filter(e => e.type !== 'paste_banner')
+                }
+              } else if (txSteps.some(st => st.edits?.some(e => e.type === 'paste_banner'))) {
+                pasteBannerShown = true
+              }
+            }
+
+            const { insRefs, insKeys, addedAll } = buildTransitionWpmKeys(
+              snapHtml,
+              txSteps,
+              nextParas,
+              { lines: sub.lines, lineToBlock: sub.lineToBlock, lineWordBase: sub.lineWordBase }
+            )
+            const cadence = buildWpmCadence(wpmBySession.get(effSid), insKeys, insRefs.length)
+              || buildCadence(sub.opsSlice, insRefs.length, addedAll)
+            if (cadence) insRefs.forEach((e, k) => { e.delay = cadence[k] })
+
+            for (const st of txSteps) compiled.push(st)
+            cur = nextParas
+          }
+
+          return { steps: compiled, nextParas: cur, pastedWords, focusMetaForStep }
+        }
+
         const firstParas = parasFor(0)
         const firstIsStart = isStartFrame(0)
         sessionStep(labelFor(states[0], 1, firstIsStart), states[0].device_id,
           { focus: firstIsStart ? null : (states[0].focus || null) })
         steps.push({ type: 'set', paras: firstParas })
         let currentParas = [...firstParas]
+
+        // Zero-net-change single-snapshot session at frame 0
+        const firstEffSid = effSessionIds[0]
+        if (!firstIsStart && firstEffSid && states[0].kind === 'session' && states[0].focus?.mode !== 'kamikaze') {
+          const firstOps = opsBySession.get(firstEffSid) || []
+          if (firstOps.length) {
+            const mid0 = buildMidSessionFrames(states[0].html, states[0].html, firstOps, firstParas, firstParas)
+            if (mid0.mids.length > 0) {
+              const firstBlocks = cleanProseWithBlocks(states[0].html)
+              const sub0 = [
+                ...mid0.mids.map(m => ({
+                  lines: m.lines,
+                  lineToBlock: m.lineToBlock,
+                  lineWordBase: m.lineWordBase,
+                  opsSlice: firstOps.slice(m.opStart, m.opEnd),
+                  isMid: true,
+                })),
+                {
+                  lines: firstBlocks.lines,
+                  lineToBlock: firstBlocks.lineToBlock,
+                  lineWordBase: firstBlocks.lineWordBase,
+                  opsSlice: firstOps.slice(mid0.tailOpStart),
+                  isMid: false,
+                },
+              ]
+              const res0 = compileSubTargets(currentParas, sub0, firstEffSid, states[0].focus, false, states[0].html)
+              for (const st of res0.steps) steps.push(st)
+              currentParas = res0.nextParas
+            }
+          }
+        }
 
         for (let i = 1; i < states.length; i++) {
           const snap = states[i]
@@ -421,9 +528,6 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
           if (!effSid && !snap.isMerge && currentParas.join('\n') === targetProse) {
             continue
           }
-          if (snap.isLive && !hasKamikazeWipes && currentParas.join('\n') === targetProse) {
-            continue
-          }
           // Play this frame from the frame it was written from. When that isn't what's
           // on screen (another device was writing in parallel), switch copies first.
           const parent = parents[i]
@@ -436,60 +540,37 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
             }
           }
 
-          // Snapshot-anchored: diff full paragraph text, patch only what changed.
-          const chunks = diffParagraphs(currentParas.join('\n'), targetProse)
-          let txSteps = []
-          const nextParas = []
-          let idx = 0
-          for (const ch of chunks) {
-            if (ch.type === 'same') { nextParas.push(ch.text); idx++ }
-            else if (ch.type === 'mod') {
-              const { edits, addedText, removedText } = inlineChange(ch.before, ch.after)
-              const blockIdx = targetBlocks.lineToBlock[idx] ?? idx
-              txSteps.push({ type: 'edit', kind: 'mod', index: idx, edits, deletedWords: countWords(removedText), _added: addedText, _before: ch.before, _tally: tallyFor(effSid, blockIdx) })
-              nextParas.push(ch.after); idx++
-            }
-            else if (ch.type === 'add') {
-              const { edits, addedText } = inlineChange('', ch.text)
-              const blockIdx = targetBlocks.lineToBlock[idx] ?? idx
-              txSteps.push({ type: 'edit', kind: 'add', index: idx, edits, deletedWords: 0, _added: addedText, _tally: tallyFor(effSid, blockIdx) })
-              nextParas.push(ch.text); idx++
-            }
-            else if (ch.type === 'del') {
-              const { edits } = inlineChange(ch.text, '')
-              txSteps.push({ type: 'edit', kind: 'del', index: idx, edits, deletedWords: countWords(ch.text) })
-              // paragraph removed — idx stays, nothing pushed
-            }
+          const parentHtml = parent >= 0 ? (states[parent]?.html || '') : ''
+          const midInfo = (!isStart && effSid && !snap.isMerge && sessFocus?.mode !== 'kamikaze' && sessOps.length > 0)
+            ? buildMidSessionFrames(parentHtml, snap.html, sessOps, currentParas, targetBlocks.lines)
+            : { mids: [], tailOpStart: 0 }
+
+          if (snap.isLive && !hasKamikazeWipes && currentParas.join('\n') === targetProse && midInfo.mids.length === 0) {
+            continue
           }
 
-          let focusMetaForStep = isStart ? null : (sessFocus || null)
-          if (!isStart && sessFocus?.mode === 'kamikaze') {
-            const kami = applyKamikazeReplay(txSteps, sessOps, currentParas, targetBlocks.lineToBlock)
-            txSteps = kami.steps
-            if (kami.kamikazeDeletedWords > 0 && focusMetaForStep) {
-              focusMetaForStep = { ...focusMetaForStep, kamikazeDeletedWords: kami.kamikazeDeletedWords }
-            }
-          }
+          const subTargets = [
+            ...midInfo.mids.map(m => ({
+              lines: m.lines,
+              lineToBlock: m.lineToBlock,
+              lineWordBase: m.lineWordBase,
+              opsSlice: sessOps.slice(m.opStart, m.opEnd),
+              isMid: true,
+            })),
+            {
+              lines: targetBlocks.lines,
+              lineToBlock: targetBlocks.lineToBlock,
+              lineWordBase: targetBlocks.lineWordBase,
+              opsSlice: midInfo.mids.length ? sessOps.slice(midInfo.tailOpStart) : sessOps,
+              isMid: false,
+            },
+          ]
 
-          let pastedWords = 0
-          if (!isStart) {
-            const pasted = applyPasteReplay(txSteps, sessOps)
-            txSteps = pasted.steps
-            pastedWords = pasted.pastedWords
-          }
-
+          const res = compileSubTargets(currentParas, subTargets, effSid, sessFocus, isStart, snap.html)
           sessionStep(labelFor(snap, i + 1, isStart), snap.device_id,
-            { merge: !!snap.isMerge, focus: focusMetaForStep, pastedWords })
-
-          // Pacing overlay: type this transition's added chars with the session's
-          // per-word speeds when available, else its real op cadence, else synthetic.
-          const { insRefs, insKeys, addedAll } = buildTransitionWpmKeys(snap.html, txSteps, nextParas)
-          const cadence = buildWpmCadence(wpmBySession.get(effSid), insKeys, insRefs.length)
-            || buildCadence(sessOps, insRefs.length, addedAll)
-          if (cadence) insRefs.forEach((e, k) => { e.delay = cadence[k] })
-
-          for (const st of txSteps) steps.push(st)
-          currentParas = nextParas
+            { merge: !!snap.isMerge, focus: res.focusMetaForStep, pastedWords: res.pastedWords })
+          for (const st of res.steps) steps.push(st)
+          currentParas = res.nextParas
         }
       }
 

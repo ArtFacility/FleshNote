@@ -326,3 +326,43 @@ test('buildFlptmReplaySteps places kb burst with char_offset mid-paragraph befor
   }
   assert.deepEqual(paras, ['Hello bright world.'])
 })
+
+test('buildFlptmReplaySteps groups mid frames under one session header and replays in-session deletions', () => {
+  for (const mode of ['replay', 'censored']) {
+    const midWord = mode === 'censored' ? '\u{10C80}\u{10C81}\u{10C82}\u{10C83}' : 'dark'
+    const payload = {
+      v: 1,
+      mode,
+      redacted: mode === 'censored',
+      devices: { d0: { kind: 'desktop', ordinal: 1 } },
+      chapters: [{
+        id: '1',
+        num: 1,
+        title: 'Ch 1',
+        sessions: [{ id: 's0', n: 1, dev: 'd0', t0: '2026-12-01T10:00:00Z' }],
+        frames: [
+          { k: 'session', p: -1, s: 's0', dev: 'd0', b: [''] },
+          { k: 'mid', p: 0, s: 's0', dev: 'd0', d: [['-', 1], ['+', `She opened the ${midWord} door.`]] },
+          { k: 'session', p: 1, s: 's0', dev: 'd0', d: [['~', 15, 6, 'bright']] },
+        ],
+      }],
+    }
+
+    const { steps } = buildFlptmReplaySteps(payload, 0)
+    const sessHeaders = steps.filter(st => st.type === 'session')
+    assert.deepEqual(sessHeaders.map(s => s.label), ['Session 1 — start', 'Session 1'])
+    const delEdits = steps.flatMap(st => st.edits || []).filter(e => e.type === 'del')
+    assert.ok(delEdits.length >= midWord.length, 'mid frame transition must animate deleting scrapped word')
+
+    let paras = []
+    for (const st of steps) {
+      if (st.type === 'set' || st.type === 'find_replace_glow') paras = [...st.paras]
+      else if (st.type === 'edit') {
+        if (st.kind === 'add') paras.splice(st.index, 0, applyEdits('', st.edits))
+        else if (st.kind === 'mod') paras[st.index] = applyEdits(paras[st.index] || '', st.edits)
+        else if (st.kind === 'del') paras.splice(st.index, 1)
+      }
+    }
+    assert.deepEqual(paras, ['She opened the bright door.'])
+  }
+})

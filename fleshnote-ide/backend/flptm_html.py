@@ -1315,7 +1315,7 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
       return { kind: info.kind || 'desktop', name: info.ordinal > 1 ? (base + ' ' + info.ordinal) : base };
     };
     const isStartFrame = (fr, next) => (
-      fr && fr.kind !== 'live' && next && next.kind !== 'live' && fr.sessionAlias && fr.sessionAlias === next.sessionAlias
+      fr && fr.kind !== 'live' && fr.kind !== 'mid' && next && next.kind !== 'live' && fr.sessionAlias && fr.sessionAlias === next.sessionAlias
     );
     const tallyFor = (sess, blockIdx) => {
       const raw = sess && sess.src && sess.src[String(blockIdx)];
@@ -1355,6 +1355,8 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
     sessionStep(f0Label, f0.deviceAlias, { focus: f0Focus });
     steps.push({ type: 'set', paras: [...f0.paras] });
     let currentParas = [...f0.paras];
+    let activeSessionAlias = (!f0IsStart && f0.kind === 'mid' && f0.sessionAlias) ? f0.sessionAlias : null;
+    const emittedPasteBannerForSession = new Set();
 
     for (let i = 1; i < expanded.length; i++) {
       const fr = expanded[i];
@@ -1365,6 +1367,7 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
       const isMerge = fr.kind === 'merge' || (!isStart && sess && sess.ev && sess.ev.kind === 'merge');
 
       if (isRestore) {
+        activeSessionAlias = null;
         const fromTime = sess && sess.ev && sess.ev.from_time;
         let notice = null;
         if (fromTime) {
@@ -1381,6 +1384,7 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
       }
 
       if (isFindReplace) {
+        activeSessionAlias = null;
         if (fr.parent >= 0 && fr.parent !== i - 1) {
           const parentParas = (expanded[fr.parent] && expanded[fr.parent].paras) || [];
           if (parentParas.join('\\n') !== currentParas.join('\\n')) {
@@ -1434,6 +1438,7 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
       if (fr.parent >= 0 && fr.parent !== i - 1) {
         const parentParas = (expanded[fr.parent] && expanded[fr.parent].paras) || [];
         if (parentParas.join('\\n') !== currentParas.join('\\n')) {
+          activeSessionAlias = null;
           sessionStep('From an earlier version', fr.deviceAlias, { branch: true });
           steps.push({ type: 'set', paras: [...parentParas] });
           currentParas = [...parentParas];
@@ -1467,7 +1472,7 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
       let focusMeta = !isStart && sess && sess.fm
         ? resolveFocusMeta({ focus_mode: sess.fm, focus_category: sess.fc, focus_goal: sess.fg, focus_completed: sess.ok })
         : null;
-      if (!isStart && sess && sess.fm === 'kamikaze' && kamiOps.length > 0) {
+      if (!isStart && fr.kind !== 'mid' && sess && sess.fm === 'kamikaze' && kamiOps.length > 0) {
         const kami = applyKamikazeReplay(txSteps, kamiOps, currentParas, lineToBlock);
         txSteps = kami.steps;
         if (focusMeta) focusMeta = { ...focusMeta, kamikazeDeletedWords: sess.kd || kami.kamikazeDeletedWords };
@@ -1478,19 +1483,30 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
         const pasted = applyPasteReplay(txSteps, [], fr.pastedLines);
         txSteps = pasted.steps;
         pastedWords = (sess && sess.pd) || pasted.pastedWords;
+        if (fr.sessionAlias && emittedPasteBannerForSession.has(fr.sessionAlias)) {
+          for (const st of txSteps) {
+            if (st.edits && st.edits.length) st.edits = st.edits.filter(e => e.type !== 'paste_banner');
+          }
+        } else if (fr.sessionAlias && txSteps.some(st => st.edits && st.edits.some(e => e.type === 'paste_banner'))) {
+          emittedPasteBannerForSession.add(fr.sessionAlias);
+        }
       } else if (!isStart && sess && sess.pd > 0 && !fr.pastedLines) {
         pastedWords = sess.pd;
       }
 
-      const label = formatReplaySnapshotLabel({
-        kind: fr.kind,
-        label: fr.label,
-        session_num: sess && sess.n,
-        isMerge,
-        isLive: fr.kind === 'live',
-        session_id: fr.sessionAlias,
-      }, i + 1, isStart);
-      sessionStep(label, fr.deviceAlias, { merge: isMerge, focus: focusMeta, pastedWords });
+      const isMidContinuation = !isStart && fr.sessionAlias && fr.sessionAlias === activeSessionAlias;
+      if (!isMidContinuation) {
+        const label = formatReplaySnapshotLabel({
+          kind: fr.kind,
+          label: fr.label,
+          session_num: sess && sess.n,
+          isMerge,
+          isLive: fr.kind === 'live',
+          session_id: fr.sessionAlias,
+        }, i + 1, isStart);
+        sessionStep(label, fr.deviceAlias, { merge: isMerge, focus: focusMeta, pastedWords });
+        activeSessionAlias = (!isStart && fr.kind === 'mid' && fr.sessionAlias) ? fr.sessionAlias : null;
+      }
 
       const wpmTrace = unpackWpmTrace(sess && sess.w);
       if (wpmTrace.length) {

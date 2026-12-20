@@ -345,7 +345,7 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
   }
 
   const isStartFrame = (fr, next) =>
-    fr?.kind !== 'live' && next && next.kind !== 'live' && fr.sessionAlias && fr.sessionAlias === next.sessionAlias
+    fr?.kind !== 'live' && fr?.kind !== 'mid' && next && next.kind !== 'live' && fr.sessionAlias && fr.sessionAlias === next.sessionAlias
 
   const tallyFor = (sess, blockIdx) => {
     const raw = sess?.src?.[String(blockIdx)]
@@ -385,6 +385,8 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
   sessionStep(f0Label, f0.deviceAlias, { focus: f0Focus })
   steps.push({ type: 'set', paras: [...f0.paras] })
   let currentParas = [...f0.paras]
+  let activeSessionAlias = (!f0IsStart && f0.kind === 'mid' && f0.sessionAlias) ? f0.sessionAlias : null
+  const emittedPasteBannerForSession = new Set()
 
   for (let i = 1; i < expanded.length; i++) {
     const fr = expanded[i]
@@ -395,6 +397,7 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
     const isMerge = fr.kind === 'merge' || (!isStart && sess?.ev?.kind === 'merge')
 
     if (isRestore) {
+      activeSessionAlias = null
       const fromTime = sess?.ev?.from_time
       const notice = fromTime
         ? tr('pentimento.restoreNotice', 'Restored the version from {{date}}', {
@@ -410,6 +413,7 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
     }
 
     if (isFindReplace) {
+      activeSessionAlias = null
       if (fr.parent >= 0 && fr.parent !== i - 1) {
         const parentParas = expanded[fr.parent]?.paras || []
         if (parentParas.join('\n') !== currentParas.join('\n')) {
@@ -474,6 +478,7 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
     if (fr.parent >= 0 && fr.parent !== i - 1) {
       const parentParas = expanded[fr.parent]?.paras || []
       if (parentParas.join('\n') !== currentParas.join('\n')) {
+        activeSessionAlias = null
         sessionStep(tr('pentimento.branchSwitch', 'From an earlier version'), fr.deviceAlias, { branch: true })
         steps.push({ type: 'set', paras: [...parentParas] })
         currentParas = [...parentParas]
@@ -507,7 +512,7 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
     let focusMeta = !isStart && sess?.fm
       ? resolveFocusMeta({ focus_mode: sess.fm, focus_category: sess.fc, focus_goal: sess.fg, focus_completed: sess.ok }, t)
       : null
-    if (!isStart && sess?.fm === 'kamikaze' && kamiOps.length > 0) {
+    if (!isStart && fr.kind !== 'mid' && sess?.fm === 'kamikaze' && kamiOps.length > 0) {
       const kami = applyKamikazeReplay(txSteps, kamiOps, currentParas, lineToBlock)
       txSteps = kami.steps
       if (focusMeta) {
@@ -520,19 +525,30 @@ export function buildFlptmReplaySteps(payload, chapterIndex = 0, t = null) {
       const pasted = applyPasteReplay(txSteps, [], fr.pastedLines)
       txSteps = pasted.steps
       pastedWords = sess?.pd || pasted.pastedWords
+      if (fr.sessionAlias && emittedPasteBannerForSession.has(fr.sessionAlias)) {
+        for (const st of txSteps) {
+          if (st.edits?.length) st.edits = st.edits.filter(e => e.type !== 'paste_banner')
+        }
+      } else if (fr.sessionAlias && txSteps.some(st => st.edits?.some(e => e.type === 'paste_banner'))) {
+        emittedPasteBannerForSession.add(fr.sessionAlias)
+      }
     } else if (!isStart && sess?.pd > 0 && !fr.pastedLines) {
       pastedWords = sess.pd
     }
 
-    const label = formatReplaySnapshotLabel({
-      kind: fr.kind,
-      label: fr.label,
-      session_num: sess?.n,
-      isMerge,
-      isLive: fr.kind === 'live',
-      session_id: fr.sessionAlias,
-    }, i + 1, isStart, t)
-    sessionStep(label, fr.deviceAlias, { merge: isMerge, focus: focusMeta, pastedWords })
+    const isMidContinuation = !isStart && fr.sessionAlias && fr.sessionAlias === activeSessionAlias
+    if (!isMidContinuation) {
+      const label = formatReplaySnapshotLabel({
+        kind: fr.kind,
+        label: fr.label,
+        session_num: sess?.n,
+        isMerge,
+        isLive: fr.kind === 'live',
+        session_id: fr.sessionAlias,
+      }, i + 1, isStart, t)
+      sessionStep(label, fr.deviceAlias, { merge: isMerge, focus: focusMeta, pastedWords })
+      activeSessionAlias = (!isStart && fr.kind === 'mid' && fr.sessionAlias) ? fr.sessionAlias : null
+    }
 
     // Block-aligned WPM pacing from the session's packed trace
     const wpmTrace = unpackWpmTrace(sess?.w)

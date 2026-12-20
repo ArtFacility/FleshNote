@@ -106,6 +106,12 @@ function printHtml(html: string): void {
 
 const noop = (): void => undefined
 
+const platformDesktopOnly = async (): Promise<{ status: 'error'; code: string; message: string }> => ({
+  status: 'error',
+  code: 'desktop_only',
+  message: 'FleshNote Platform login and direct publishing require the desktop app.'
+})
+
 export const webHandlers = {
   // ── Dialogs ─────────────────────────────────────
   'dialog:selectFolder': () => pickFolder(),
@@ -438,6 +444,38 @@ export const webHandlers = {
       else store.put(json, 'stash')
     } catch (err) {
       console.error('Pentimento stash write failed:', err)
+    }
+  },
+
+  // ── FleshNote Platform (desktop-only OAuth/publish) ──
+  'platform:getStatus': async () => ({
+    logged_in: false,
+    user: null,
+    storage: 'unavailable',
+    base_url: 'https://app.fleshnote.org',
+    web_unsupported: true
+  }),
+  'platform:login': platformDesktopOnly,
+  'platform:cancelLogin': async () => ({ status: 'ok' }),
+  'platform:logout': async () => ({ status: 'ok' }),
+  'platform:listWorks': platformDesktopOnly,
+  'platform:getWork': platformDesktopOnly,
+  'platform:createWork': platformDesktopOnly,
+  'platform:listProofs': platformDesktopOnly,
+  'platform:updateProof': platformDesktopOnly,
+  'platform:deleteProof': platformDesktopOnly,
+  'platform:publishFlptm': platformDesktopOnly,
+  'platform:publishChapters': platformDesktopOnly,
+  'platform:openUrl': async (_e: unknown, rawUrl: string) => {
+    try {
+      const parsed = new URL(String(rawUrl || ''))
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { status: 'error', code: 'invalid_url', message: 'Invalid URL' }
+      }
+      window.open(parsed.toString(), '_blank', 'noopener,noreferrer')
+      return { status: 'ok' }
+    } catch {
+      return { status: 'error', code: 'invalid_url', message: 'Invalid URL' }
     }
   },
 

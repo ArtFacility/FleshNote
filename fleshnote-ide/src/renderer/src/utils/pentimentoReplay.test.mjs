@@ -5,6 +5,10 @@ import {
   applyEdits,
   buildWpmCadence,
   buildTransitionWpmKeys,
+  buildMidSessionFrames,
+  injectSnapshotlessSessions,
+  htmlToFlat,
+  flatToDisplayWithBlocks,
   formatReplaySnapshotLabel,
   applyKamikazeReplay,
   applyPasteReplay,
@@ -312,4 +316,134 @@ test('applyKamikazeReplay coalesces consecutive RTL machine deletes in reading o
   const omegaIdx = stepEdits.findIndex(e => e.type === 'ins' && !e._transient && e.ch === 'o')
   assert.ok(warnIdx >= 0 && omegaIdx > warnIdx)
   assert.equal(applyEdits(before, stepEdits), after)
+})
+
+test('buildMidSessionFrames reconstructs in-session deletions/rewrites and converges', () => {
+  const startHtml = ''
+  const endHtml = '<p>He walked into the bright hall.</p>'
+  const ops = [
+    { op_type: 'insert', para_index: 0, char_offset: 0, length: 23, text_content: 'He walked into the dark' },
+    { op_type: 'delete', para_index: 0, char_offset: 19, length: 4, text_content: 'dark' },
+    { op_type: 'insert', para_index: 0, char_offset: 19, length: 12, text_content: 'bright hall.' },
+  ]
+  const startLines = cleanProseWithBlocks(startHtml).lines
+  const endLines = cleanProseWithBlocks(endHtml).lines
+  const { mids, tailOpStart } = buildMidSessionFrames(startHtml, endHtml, ops, startLines, endLines)
+  assert.equal(mids.length, 1)
+  assert.deepEqual(mids[0].lines, ['He walked into the dark'])
+  assert.equal(mids[0].opStart, 0)
+  assert.equal(mids[0].opEnd, 1)
+  assert.equal(tailOpStart, 1)
+})
+
+test('buildMidSessionFrames emits chronological mid frames on paragraph jumps', () => {
+  const lines = Array.from({ length: 8 }, (_, i) => `<p>Para ${i}</p>`).join('')
+  const startLines = cleanProseWithBlocks(lines).lines
+  const endHtml = lines
+    .replace('<p>Para 2</p>', '<p>Para 2 edited</p>')
+    .replace('<p>Para 7</p>', '<p>Para 7 first and last</p>')
+  const endLines = cleanProseWithBlocks(endHtml).lines
+  const ops = [
+    { op_type: 'insert', para_index: 7, char_offset: 6, length: 6, text_content: ' first' },
+    { op_type: 'insert', para_index: 2, char_offset: 6, length: 7, text_content: ' edited' },
+    { op_type: 'insert', para_index: 7, char_offset: 12, length: 9, text_content: ' and last' },
+  ]
+  const { mids } = buildMidSessionFrames(lines, endHtml, ops, startLines, endLines)
+  assert.equal(mids.length, 2)
+  assert.equal(mids[0].lines[7], 'Para 7 first')
+  assert.equal(mids[0].lines[2], 'Para 2')
+  assert.equal(mids[1].lines[2], 'Para 2 edited')
+  assert.equal(mids[1].lines[7], 'Para 7 first')
+})
+
+test('buildMidSessionFrames skips noisy small backspaces, NBSP swaps, and linear paragraph growth', () => {
+  const startHtml = ''
+  const endHtml = '<p>Alpha</p><p>Beta</p><p>Gamma</p>'
+  const ops = [
+    { op_type: 'insert', para_index: 0, char_offset: 0, length: 6, text_content: 'Alhpa\u00a0' },
+    { op_type: 'delete', para_index: 0, char_offset: 5, length: 1, text_content: '\u00a0' },
+    { op_type: 'insert', para_index: 0, char_offset: 5, length: 1, text_content: ' ' },
+    { op_type: 'delete', para_index: 0, char_offset: 2, length: 3, text_content: 'hpa' },
+    { op_type: 'delete', para_index: 0, char_offset: 2, length: 1, text_content: '' },
+    { op_type: 'insert', para_index: 0, char_offset: 2, length: 3, text_content: 'pha' },
+    { op_type: 'delete', para_index: 0, char_offset: 5, length: 1, text_content: ' ' },
+    { op_type: 'insert', para_index: 0, char_offset: 5, length: 5, text_content: '\nBeta' },
+    { op_type: 'insert', para_index: 1, char_offset: 4, length: 6, text_content: '\nGamma' },
+  ]
+  const startLines = cleanProseWithBlocks(startHtml).lines
+  const endLines = cleanProseWithBlocks(endHtml).lines
+  const { mids } = buildMidSessionFrames(startHtml, endHtml, ops, startLines, endLines)
+  assert.deepEqual(mids, [])
+})
+
+test('buildMidSessionFrames falls back safely on mismatched ops or list HTML', () => {
+  const listStart = '<ul><li><p>One</p></li><li><p>Two</p></li></ul>'
+  const listLines = cleanProseWithBlocks(listStart).lines
+  const listOps = [{ op_type: 'insert', para_index: 0, char_offset: 0, length: 1, text_content: 'X' }]
+  assert.deepEqual(buildMidSessionFrames(listStart, listStart, listOps, listLines, listLines).mids, [])
+
+  const badOps = [
+    { op_type: 'insert', para_index: 0, char_offset: 0, length: 5, text_content: 'Hello' },
+    { op_type: 'delete', para_index: 0, char_offset: 0, length: 5, text_content: 'WRONG' },
+  ]
+  assert.deepEqual(buildMidSessionFrames('', '<p>Hello</p>', badOps, [''], ['Hello']).mids, [])
+})
+
+test('buildMidSessionFrames aligns <br> (\\uFFFC) blocks and downsamples past maxFrames', () => {
+  const startHtml = '<p>Line one<br>Line two</p>'
+  const endHtml = '<p>Line one<br>Line final</p>'
+  const startLines = cleanProseWithBlocks(startHtml).lines
+  const endLines = cleanProseWithBlocks(endHtml).lines
+  assert.equal(htmlToFlat(startHtml), 'Line one\uFFFCLine two')
+  assert.deepEqual(flatToDisplayWithBlocks('Line one\uFFFCLine two').lineToBlock, [0, 0])
+
+  const ops = [
+    { op_type: 'insert', para_index: 0, char_offset: 17, length: 7, text_content: ' draft' },
+    { op_type: 'delete', para_index: 0, char_offset: 14, length: 9, text_content: 'two draft' },
+    { op_type: 'insert', para_index: 0, char_offset: 14, length: 5, text_content: 'final' },
+  ]
+  const { mids } = buildMidSessionFrames(startHtml, endHtml, ops, startLines, endLines)
+  assert.equal(mids.length, 1)
+  assert.deepEqual(mids[0].lines, ['Line one', 'Line two draft'])
+  assert.deepEqual(mids[0].lineToBlock, [0, 0])
+
+  // Cap downsampling preserves chronological order
+  const manyOps = []
+  for (let i = 0; i < 8; i++) {
+    manyOps.push({ op_type: 'insert', para_index: 0, char_offset: 0, length: 5, text_content: `w${i}__ ` })
+    manyOps.push({ op_type: 'delete', para_index: 0, char_offset: 0, length: 5, text_content: `w${i}__ ` })
+  }
+  const capped = buildMidSessionFrames('', '', manyOps, [''], [''], 3)
+  assert.equal(capped.mids.length, 3)
+  assert.equal(capped.mids[0].lines[0], 'w0__')
+  assert.equal(capped.mids[2].lines[0], 'w5__')
+})
+
+test('injectSnapshotlessSessions splices consecutive deduped zero-net-change sealed sessions in chain order', () => {
+  const states = [
+    { html: '', session_id: 's1', session_num: 1, kind: 'session', device_id: 'd1', prose_hash: 'h0' },
+    { html: '<p>Hello world.</p>', session_id: 's1', session_num: 1, kind: 'session', device_id: 'd1', prose_hash: 'h1' },
+    { html: '<p>Hello world. End.</p>', session_id: 's4', session_num: 4, kind: 'session', device_id: 'd1', prose_hash: 'h4' },
+  ]
+  const sessions = [
+    { id: 's1', session_num: 1, device_id: 'd1', session_hash: 'H1', previous_session_hash: null },
+    { id: 's2', session_num: 2, device_id: 'd1', session_hash: 'H2', previous_session_hash: 'H1' },
+    { id: 's3', session_num: 3, device_id: 'd1', session_hash: 'H3', previous_session_hash: 'H2' },
+    { id: 's4', session_num: 4, device_id: 'd1', session_hash: 'H4', previous_session_hash: 'H3' },
+  ]
+  const opsBySession = new Map([
+    ['s2', [
+      { op_type: 'insert', para_index: 0, char_offset: 12, length: 15, text_content: ' scrapped draft' },
+      { op_type: 'delete', para_index: 0, char_offset: 12, length: 15, text_content: ' scrapped draft' },
+    ]],
+    ['s3', [
+      { op_type: 'insert', para_index: 0, char_offset: 12, length: 13, text_content: ' second retry' },
+      { op_type: 'delete', para_index: 0, char_offset: 12, length: 13, text_content: ' second retry' },
+    ]],
+  ])
+
+  const enriched = injectSnapshotlessSessions(states, sessions, opsBySession)
+  assert.deepEqual(enriched.map(f => f.session_id), ['s1', 's1', 's2', 's3', 's4'])
+  assert.equal(enriched[2].html, '<p>Hello world.</p>')
+  assert.equal(enriched[3].html, '<p>Hello world.</p>')
 })

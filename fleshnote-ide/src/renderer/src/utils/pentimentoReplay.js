@@ -254,8 +254,8 @@ export function insCharFinalPositions(before, edits) {
 
 // Build WPM lookup keys using block indices & within-block word offsets so chapters
 // containing lists or <br> stay aligned with pentimentoRecorder's block-based wpm_trace.
-export function buildTransitionWpmKeys(targetHtml, txSteps, nextParas = null) {
-  const { lines, lineToBlock, lineWordBase } = cleanProseWithBlocks(targetHtml)
+export function buildTransitionWpmKeys(targetHtml, txSteps, nextParas = null, blockMeta = null) {
+  const { lines, lineToBlock, lineWordBase } = blockMeta || cleanProseWithBlocks(targetHtml)
   const paras = nextParas || lines
   const insRefs = []
   const insKeys = []
@@ -897,4 +897,407 @@ export function applyPasteBatchToParas(prevParas, batchSteps) {
     }
   }
   return { nextParas, caretPara, caretOffset }
+}
+
+// ── In-session rewrite & deletion reconstruction (Method A) ──────────────────
+
+export const MIN_MID_DELETE_CHARS = 4
+export const MAX_MID_FRAMES_PER_SESSION = 60
+
+const FLAT_BLOCK_TAGS = new Set([
+  'p', 'div', 'ul', 'ol', 'li', 'blockquote', 'pre',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table',
+])
+const FLAT_VOID_BLOCK_TAGS = new Set(['hr'])
+const FLAT_MARKER_RE = /\{\{[a-z_]+:[^|}]+\|([^}]*)\}\}/gi
+
+function decodeBasicHtmlEntities(s) {
+  if (!s || !s.includes('&')) return s
+  return s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|nbsp|amp|lt|gt|quot|apos);/g, (m, code) => {
+    if (code === 'nbsp') return '\u00a0'
+    if (code === 'amp') return '&'
+    if (code === 'lt') return '<'
+    if (code === 'gt') return '>'
+    if (code === 'quot') return '"'
+    if (code === 'apos') return "'"
+    if (code.startsWith('#x') || code.startsWith('#X')) {
+      const cp = parseInt(code.slice(2), 16)
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : m
+    }
+    if (code.startsWith('#')) {
+      const cp = parseInt(code.slice(1), 10)
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : m
+    }
+    return m
+  })
+}
+
+export function htmlToFlat(html) {
+  if (!html) return ''
+  const hasAnyBlock = /<(p|div|li|ul|ol|h[1-6]|blockquote|pre|hr|table)\b/i.test(html)
+  if (!hasAnyBlock) {
+    return decodeBasicHtmlEntities(
+      html
+        .replace(FLAT_MARKER_RE, '$1')
+        .replace(/<br\s*\/?>|<img\b[^>]*>/gi, '\uFFFC')
+        .replace(/<[^>]+>/g, '')
+    ).replace(/\r\n/g, '\n')
+  }
+
+  const blocks = []
+  let cur = null
+  let depth = 0
+  const tagRe = /<([^>]+)>/g
+  let lastIdx = 0
+  let match
+
+  const pushText = (rawChunk) => {
+    const cleaned = decodeBasicHtmlEntities(rawChunk.replace(FLAT_MARKER_RE, '$1')).replace(/\r\n/g, '\n')
+    if (depth > 0 && cur !== null) {
+      cur.push(cleaned)
+    } else if (/\S/.test(cleaned)) {
+      if (cur !== null) cur.push(cleaned)
+      else blocks.push(cleaned)
+    }
+  }
+
+  while ((match = tagRe.exec(html)) !== null) {
+    if (match.index > lastIdx) pushText(html.slice(lastIdx, match.index))
+    lastIdx = match.index + match[0].length
+
+    const raw = match[1].trim()
+    const tm = /^(\/?)([a-z][a-z0-9]*)(?:\s[\s\S]*?)?(\/?)$/i.exec(raw)
+    if (!tm) continue
+    const isClose = tm[1] === '/'
+    const tag = tm[2].toLowerCase()
+    const isSelfClose = tm[3] === '/'
+
+    if (!isClose && FLAT_VOID_BLOCK_TAGS.has(tag)) {
+      if (depth === 0) blocks.push('')
+    } else if (FLAT_BLOCK_TAGS.has(tag) && !isSelfClose) {
+      if (!isClose) {
+        if (depth === 0) cur = []
+        depth++
+      } else {
+        depth = Math.max(0, depth - 1)
+        if (depth === 0 && cur !== null) {
+          blocks.push(cur.join(''))
+          cur = null
+        }
+      }
+    } else if (!isClose && (tag === 'br' || tag === 'img')) {
+      if (depth > 0 && cur !== null) cur.push('\uFFFC')
+    }
+  }
+  if (lastIdx < html.length) pushText(html.slice(lastIdx))
+  if (cur !== null) blocks.push(cur.join(''))
+  return blocks.join('\n')
+}
+
+export function flatToDisplayWithBlocks(flat) {
+  if (!flat) return { text: '', lines: [''], lineToBlock: [0], lineWordBase: [0] }
+  const norm = flat.replace(/\r\n/g, '\n')
+  const chars = []
+  const charBlocks = []
+  let blockIdx = 0
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i]
+    if (ch === '\n') {
+      chars.push('\n')
+      charBlocks.push(blockIdx)
+      blockIdx++
+    } else if (ch === '\uFFFC') {
+      chars.push('\n')
+      charBlocks.push(blockIdx)
+    } else {
+      chars.push(ch)
+      charBlocks.push(blockIdx)
+    }
+  }
+
+  const compactChars = []
+  const compactBlocks = []
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === ' ' || chars[i] === '\t') {
+      let j = i + 1
+      while (j < chars.length && (chars[j] === ' ' || chars[j] === '\t')) j++
+      if (j < chars.length && chars[j] === '\n') {
+        i = j - 1
+        continue
+      }
+    }
+    compactChars.push(chars[i])
+    compactBlocks.push(charBlocks[i])
+  }
+
+  let start = 0
+  let end = compactChars.length - 1
+  while (start <= end && /\s/.test(compactChars[start])) start++
+  while (end >= start && /\s/.test(compactChars[end])) end--
+  if (start > end) return { text: '', lines: [''], lineToBlock: [0], lineWordBase: [0] }
+
+  const trimmedChars = compactChars.slice(start, end + 1)
+  const trimmedBlocks = compactBlocks.slice(start, end + 1)
+  const text = trimmedChars.join('')
+  const lines = []
+  const lineToBlock = []
+  let lineStart = 0
+  for (let i = 0; i <= trimmedChars.length; i++) {
+    if (i === trimmedChars.length || trimmedChars[i] === '\n') {
+      lines.push(trimmedChars.slice(lineStart, i).join(''))
+      const blkIdx = lineStart < i
+        ? trimmedBlocks[lineStart]
+        : (i < trimmedBlocks.length ? trimmedBlocks[i] : (lineToBlock[lineToBlock.length - 1] ?? 0))
+      lineToBlock.push(blkIdx)
+      lineStart = i + 1
+    }
+  }
+
+  const lineWordBase = []
+  const blockWords = new Map()
+  for (let i = 0; i < lines.length; i++) {
+    const blk = lineToBlock[i]
+    const prev = blockWords.get(blk) || 0
+    lineWordBase.push(prev)
+    const count = (lines[i].match(/\S+/g) || []).length
+    blockWords.set(blk, prev + count)
+  }
+
+  return { text, lines, lineToBlock, lineWordBase }
+}
+
+const MARKER_OP_TYPES = new Set(['merge', 'restore', 'find_replace'])
+
+export function applyFlatOp(flat, op) {
+  if (!op || op.op_type === 'pause' || MARKER_OP_TYPES.has(op.op_type)) return flat
+  const para = op.para_index ?? 0
+  const offset = op.char_offset ?? 0
+  if (para < 0 || offset < 0) return null
+  const lines = flat.split('\n')
+  if (para >= lines.length) return null
+  let base = 0
+  for (let i = 0; i < para; i++) base += lines[i].length + 1
+  const at = base + offset
+
+  if (op.op_type === 'delete') {
+    const txt = op.text_content || ''
+    const len = op.length || txt.length
+    if (at + len > flat.length) return null
+    const got = flat.slice(at, at + len)
+    if (got !== txt && got.replace(/\u00a0/g, ' ') !== txt.replace(/\u00a0/g, ' ')) return null
+    return flat.slice(0, at) + flat.slice(at + len)
+  }
+  if (op.op_type === 'insert' || op.op_type === 'paste') {
+    if (at > flat.length) return null
+    const txt = op.text_content || ''
+    return flat.slice(0, at) + txt + flat.slice(at)
+  }
+  return flat
+}
+
+function linesEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+function isNbspSwapDelete(ops, idx) {
+  const o = ops[idx]
+  if (!o || o.op_type !== 'delete' || o.text_content !== '\u00a0') return false
+  for (let j = idx + 1; j < ops.length; j++) {
+    const nxt = ops[j]
+    if (!nxt || nxt.op_type === 'pause' || MARKER_OP_TYPES.has(nxt.op_type)) continue
+    return (nxt.op_type === 'insert' || nxt.op_type === 'paste') &&
+      (nxt.text_content || '').startsWith(' ') &&
+      (nxt.text_content || '').length <= 2
+  }
+  return false
+}
+
+export function buildMidSessionFrames(startHtml, endHtml, sessionOps, startLines, endLines, maxFrames = MAX_MID_FRAMES_PER_SESSION) {
+  void endHtml
+  if (!Array.isArray(sessionOps) || !sessionOps.length) return { mids: [], tailOpStart: 0 }
+
+  const startFlat = htmlToFlat(startHtml || '')
+  const startDisplay = flatToDisplayWithBlocks(startFlat)
+  if (Array.isArray(startLines) && !linesEqual(startDisplay.lines, startLines)) {
+    return { mids: [], tailOpStart: 0 }
+  }
+
+  let curFlat = startFlat
+  let lastEmittedFlat = startFlat
+  let lastEmitOpIdx = 0
+  let dirtyPara = null
+  let hadInsertSinceEmit = false
+  const candidates = []
+
+  const emitCandidate = (opIdx) => {
+    candidates.push({ flat: curFlat, opStart: lastEmitOpIdx, opEnd: opIdx })
+    lastEmittedFlat = curFlat
+    lastEmitOpIdx = opIdx
+    hadInsertSinceEmit = false
+  }
+
+  for (let i = 0; i < sessionOps.length; i++) {
+    const o = sessionOps[i]
+    if (!o || o.op_type === 'pause' || MARKER_OP_TYPES.has(o.op_type)) continue
+
+    const para = o.para_index ?? 0
+    const isNbsp = isNbspSwapDelete(sessionOps, i)
+
+    if (dirtyPara !== null && (para < dirtyPara || Math.abs(para - dirtyPara) > 1) && curFlat !== lastEmittedFlat) {
+      emitCandidate(i)
+    } else if (o.op_type === 'delete' && !isNbsp && hadInsertSinceEmit && curFlat !== lastEmittedFlat) {
+      let runDelLen = 0
+      let runHasNewline = false
+      for (let j = i; j < sessionOps.length; j++) {
+        const nxt = sessionOps[j]
+        if (!nxt || nxt.op_type === 'pause' || MARKER_OP_TYPES.has(nxt.op_type)) continue
+        if (nxt.op_type !== 'delete') break
+        if (isNbspSwapDelete(sessionOps, j)) break
+        const txt = nxt.text_content || ''
+        runDelLen += nxt.length || txt.length
+        if (txt.includes('\n')) runHasNewline = true
+        if (runDelLen >= MIN_MID_DELETE_CHARS || runHasNewline) break
+      }
+      if (runDelLen >= MIN_MID_DELETE_CHARS || runHasNewline) {
+        emitCandidate(i)
+      }
+    }
+
+    const nextFlat = applyFlatOp(curFlat, o)
+    if (nextFlat === null) return { mids: [], tailOpStart: 0 }
+    curFlat = nextFlat
+
+    if (o.op_type === 'insert' || o.op_type === 'paste') {
+      hadInsertSinceEmit = true
+      const addedBreaks = ((o.text_content || '').match(/\n/g) || []).length
+      dirtyPara = para + addedBreaks
+    } else if (o.op_type === 'delete') {
+      dirtyPara = para
+    }
+  }
+
+  const endDisplay = flatToDisplayWithBlocks(curFlat)
+  if (Array.isArray(endLines) && !linesEqual(endDisplay.lines, endLines)) {
+    return { mids: [], tailOpStart: 0 }
+  }
+
+  const filtered = []
+  let prevLines = Array.isArray(startLines) ? startLines : startDisplay.lines
+  for (const cand of candidates) {
+    const disp = flatToDisplayWithBlocks(cand.flat)
+    if (linesEqual(disp.lines, prevLines)) continue
+    filtered.push({
+      lines: disp.lines,
+      lineToBlock: disp.lineToBlock,
+      lineWordBase: disp.lineWordBase,
+      opStart: cand.opStart,
+      opEnd: cand.opEnd,
+    })
+    prevLines = disp.lines
+  }
+
+  const finalEndLines = Array.isArray(endLines) ? endLines : endDisplay.lines
+  const origStartLines = Array.isArray(startLines) ? startLines : startDisplay.lines
+  if (filtered.length && !linesEqual(origStartLines, finalEndLines) && linesEqual(filtered[filtered.length - 1].lines, finalEndLines)) {
+    filtered.pop()
+  }
+
+  if (!filtered.length) return { mids: [], tailOpStart: 0 }
+
+  if (filtered.length > maxFrames) {
+    const downsampled = []
+    const step = filtered.length / maxFrames
+    let prevOpStart = 0
+    for (let k = 0; k < maxFrames; k++) {
+      const idx = Math.min(filtered.length - 1, Math.floor(k * step))
+      const item = filtered[idx]
+      downsampled.push({ ...item, opStart: prevOpStart })
+      prevOpStart = item.opEnd
+    }
+    return { mids: downsampled, tailOpStart: prevOpStart }
+  }
+
+  let prevOpStart = 0
+  const aligned = filtered.map((item) => {
+    const out = { ...item, opStart: prevOpStart }
+    prevOpStart = item.opEnd
+    return out
+  })
+  return { mids: aligned, tailOpStart: prevOpStart }
+}
+
+// Splice synthetic closing frames for sealed zero-net-change sessions whose start and end
+// snapshots were both deduped against their predecessor's prose_hash, when their ops hold
+// meaningful in-session edits/deletions that converge back onto the predecessor text.
+export function injectSnapshotlessSessions(states, sessions, opsBySession, opts = {}) {
+  if (!Array.isArray(states) || !states.length || !Array.isArray(sessions) || !sessions.length || !opsBySession) {
+    return Array.isArray(states) ? states : []
+  }
+  const { deviceFilter = 'all', resolveFocus = null } = opts
+  const out = [...states]
+  const hasFrame = new Set()
+  const latestIdxBySid = new Map()
+  for (let i = 0; i < out.length; i++) {
+    const sid = out[i]?.session_id
+    if (sid) {
+      hasFrame.add(sid)
+      latestIdxBySid.set(sid, i)
+    }
+  }
+  const sessByHash = new Map()
+  for (const s of sessions) {
+    if (s?.session_hash) sessByHash.set(s.session_hash, s)
+  }
+
+  for (const s of sessions) {
+    if (!s?.id || hasFrame.has(s.id) || !s.session_hash) continue
+    if (s.focus_mode === 'kamikaze' || s.is_merge || s.is_restore || s.is_find_replace) continue
+    if (deviceFilter !== 'all' && s.device_id && s.device_id !== deviceFilter) continue
+    const sOps = opsBySession.get(s.id) || []
+    if (!sOps.length) continue
+
+    let anchorIdx = -1
+    const prevSess = s.previous_session_hash ? sessByHash.get(s.previous_session_hash) : null
+    if (prevSess && latestIdxBySid.has(prevSess.id)) {
+      anchorIdx = latestIdxBySid.get(prevSess.id)
+    } else if (s.device_id) {
+      for (let j = out.length - 1; j >= 0; j--) {
+        if (out[j]?.device_id === s.device_id) { anchorIdx = j; break }
+      }
+    }
+    if (anchorIdx < 0 && out.length > 0) anchorIdx = out.length - 1
+    if (anchorIdx < 0) continue
+
+    const anchor = out[anchorIdx]
+    const anchorHtml = anchor?.html || ''
+    const anchorLines = cleanProseWithBlocks(anchorHtml).lines
+    const { mids } = buildMidSessionFrames(anchorHtml, anchorHtml, sOps, anchorLines, anchorLines)
+    if (!mids.length) continue
+
+    const insertAt = anchorIdx + 1
+    out.splice(insertAt, 0, {
+      html: anchorHtml,
+      session_num: s.session_num,
+      session_id: s.id,
+      kind: 'session',
+      label: null,
+      device_id: s.device_id || anchor.device_id || null,
+      prose_hash: anchor.prose_hash || null,
+      isMerge: false,
+      isRestore: false,
+      restoredFrom: null,
+      isFindReplace: false,
+      findReplaceMeta: null,
+      focus: typeof resolveFocus === 'function' ? resolveFocus(s) : null,
+    })
+    for (const [sid, idx] of latestIdxBySid) {
+      if (idx >= insertAt) latestIdxBySid.set(sid, idx + 1)
+    }
+    latestIdxBySid.set(s.id, insertAt)
+    hasFrame.add(s.id)
+  }
+
+  return out
 }

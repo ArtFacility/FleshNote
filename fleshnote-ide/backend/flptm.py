@@ -21,6 +21,7 @@ import datetime
 import difflib
 import gzip
 import hashlib
+import html as html_mod
 import io
 import json
 import os
@@ -74,6 +75,10 @@ _HAS_BLOCK_BREAKS_RE = re.compile(r"<p>|<div|<li|<h[1-6]|<blockquote", re.I)
 _HAS_ANY_BLOCK_RE = re.compile(r"<(p|div|li|ul|ol|h[1-6]|blockquote|pre|hr)\b", re.I)
 _WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*", re.U)
 _KAMIKAZE_WORD_CAP_PER_PARA = 25
+MIN_MID_DELETE_CHARS = 4
+MAX_MID_FRAMES_PER_SESSION = 60
+_HTML_IMG_OR_BR_RE = re.compile(r"<br\s*/?>|<img\b[^>]*>", re.I)
+_HAS_FLAT_BLOCK_RE = re.compile(r"<(p|div|li|ul|ol|h[1-6]|blockquote|pre|hr|table)\b", re.I)
 
 
 # ── Prose / Block Cleaning (exact parity with proseDiff.js cleanProseWithBlocks) ──
@@ -196,6 +201,285 @@ def clean_prose_with_blocks(md: str) -> Tuple[List[str], List[int], List[int]]:
         block_words[blk] = prev_cnt + cnt
 
     return lines, line_to_block, line_word_base
+
+
+def html_to_flat(html_text: str) -> str:
+    """Convert editor HTML/markdown into TipTap flatInfo text (blocks joined by \\n, leaves as \\uFFFC)."""
+    if not html_text:
+        return ""
+    if not _HAS_FLAT_BLOCK_RE.search(html_text):
+        text = _MARKER_RE.sub(r"\1", html_text)
+        text = _HTML_IMG_OR_BR_RE.sub("\ufffc", text)
+        text = re.sub(r"<[^>]+>", "", text)
+        return html_mod.unescape(text).replace("\r\n", "\n")
+
+    blocks: List[str] = []
+    cur: Optional[List[str]] = None
+    depth = 0
+    last_idx = 0
+
+    def push_text(chunk: str) -> None:
+        nonlocal cur
+        cleaned = html_mod.unescape(_MARKER_RE.sub(r"\1", chunk)).replace("\r\n", "\n")
+        if depth > 0 and cur is not None:
+            cur.append(cleaned)
+        elif cleaned.strip():
+            if cur is not None:
+                cur.append(cleaned)
+            else:
+                blocks.append(cleaned)
+
+    for m in _TAG_RE.finditer(html_text):
+        if m.start() > last_idx:
+            push_text(html_text[last_idx:m.start()])
+        last_idx = m.end()
+
+        raw = m.group(1).strip()
+        tm = _TAG_NAME_RE.match(raw)
+        if not tm:
+            continue
+        is_close = tm.group(1) == "/"
+        tag = tm.group(2).lower()
+        is_self_close = tm.group(3) == "/"
+
+        if not is_close and tag in _VOID_TOP_BLOCK_TAGS:
+            if depth == 0:
+                blocks.append("")
+        elif tag in _BLOCK_CONTAINER_TAGS and not is_self_close:
+            if not is_close:
+                if depth == 0:
+                    cur = []
+                depth += 1
+            else:
+                depth = max(0, depth - 1)
+                if depth == 0 and cur is not None:
+                    blocks.append("".join(cur))
+                    cur = None
+        elif not is_close and tag in ("br", "img"):
+            if depth > 0 and cur is not None:
+                cur.append("\ufffc")
+
+    if last_idx < len(html_text):
+        push_text(html_text[last_idx:])
+    if cur is not None:
+        blocks.append("".join(cur))
+    return "\n".join(blocks)
+
+
+def flat_to_display_with_blocks(flat: str) -> Tuple[List[str], List[int], List[int]]:
+    """Convert flatInfo text into readable lines + block & word offsets matching clean_prose_with_blocks."""
+    if not flat:
+        return [""], [0], [0]
+    norm = flat.replace("\r\n", "\n")
+    chars: List[str] = []
+    char_blocks: List[int] = []
+    block_idx = 0
+    for ch in norm:
+        if ch == "\n":
+            chars.append("\n")
+            char_blocks.append(block_idx)
+            block_idx += 1
+        elif ch == "\ufffc":
+            chars.append("\n")
+            char_blocks.append(block_idx)
+        else:
+            chars.append(ch)
+            char_blocks.append(block_idx)
+
+    compact_chars: List[str] = []
+    compact_blocks: List[int] = []
+    i = 0
+    n_chars = len(chars)
+    while i < n_chars:
+        if chars[i] in (" ", "\t"):
+            j = i + 1
+            while j < n_chars and chars[j] in (" ", "\t"):
+                j += 1
+            if j < n_chars and chars[j] == "\n":
+                i = j
+                continue
+        compact_chars.append(chars[i])
+        compact_blocks.append(char_blocks[i])
+        i += 1
+
+    start = 0
+    end = len(compact_chars) - 1
+    while start <= end and compact_chars[start].isspace():
+        start += 1
+    while end >= start and compact_chars[end].isspace():
+        end -= 1
+    if start > end:
+        return [""], [0], [0]
+
+    trimmed_chars = compact_chars[start:end + 1]
+    trimmed_blocks = compact_blocks[start:end + 1]
+    lines: List[str] = []
+    line_to_block: List[int] = []
+    line_start = 0
+    t_len = len(trimmed_chars)
+    for idx in range(t_len + 1):
+        if idx == t_len or trimmed_chars[idx] == "\n":
+            lines.append("".join(trimmed_chars[line_start:idx]))
+            if line_start < idx:
+                blk = trimmed_blocks[line_start]
+            elif idx < t_len:
+                blk = trimmed_blocks[idx]
+            else:
+                blk = line_to_block[-1] if line_to_block else 0
+            line_to_block.append(blk)
+            line_start = idx + 1
+
+    line_word_base: List[int] = []
+    block_words: Dict[int, int] = {}
+    for idx, line in enumerate(lines):
+        blk = line_to_block[idx]
+        prev_cnt = block_words.get(blk, 0)
+        line_word_base.append(prev_cnt)
+        cnt = len(re.findall(r"\S+", line))
+        block_words[blk] = prev_cnt + cnt
+
+    return lines, line_to_block, line_word_base
+
+
+def apply_flat_op(flat: str, op: Dict[str, Any]) -> Optional[str]:
+    """Apply one pentimento_ops row to a flat text string, returning None on mismatch."""
+    otype = op.get("op_type")
+    if not otype or otype == "pause" or otype in MARKER_OPS:
+        return flat
+    para = int(op.get("para_index") or 0)
+    offset = int(op.get("char_offset") or 0)
+    if para < 0 or offset < 0:
+        return None
+    lines = flat.split("\n")
+    if para >= len(lines):
+        return None
+    at = sum(len(lines[k]) + 1 for k in range(para)) + offset
+
+    if otype == "delete":
+        txt = op.get("text_content") or ""
+        ln = int(op.get("length") or len(txt))
+        if at + ln > len(flat):
+            return None
+        got = flat[at:at + ln]
+        if got != txt and got.replace("\u00a0", " ") != txt.replace("\u00a0", " "):
+            return None
+        return flat[:at] + flat[at + ln:]
+    if otype in ("insert", "paste"):
+        if at > len(flat):
+            return None
+        txt = op.get("text_content") or ""
+        return flat[:at] + txt + flat[at:]
+    return flat
+
+
+def _is_nbsp_swap_delete(ops: List[Dict[str, Any]], idx: int) -> bool:
+    o = ops[idx]
+    if not o or o.get("op_type") != "delete" or o.get("text_content") != "\u00a0":
+        return False
+    for j in range(idx + 1, len(ops)):
+        nxt = ops[j]
+        nt = nxt.get("op_type") if nxt else None
+        if not nt or nt == "pause" or nt in MARKER_OPS:
+            continue
+        txt = nxt.get("text_content") or ""
+        return nt in ("insert", "paste") and txt.startswith(" ") and len(txt) <= 2
+    return False
+
+
+def build_mid_session_frames(
+    start_html: str,
+    end_html: str,
+    session_ops: List[Dict[str, Any]],
+    start_lines: Optional[List[str]] = None,
+    end_lines: Optional[List[str]] = None,
+    max_frames: int = MAX_MID_FRAMES_PER_SESSION,
+) -> List[Dict[str, Any]]:
+    """Reconstruct intermediate peak frames for in-session deletions/rewrites (Method A)."""
+    _ = end_html
+    if not session_ops:
+        return []
+
+    start_flat = html_to_flat(start_html or "")
+    start_disp_lines, _, _ = flat_to_display_with_blocks(start_flat)
+    if start_lines is not None and start_disp_lines != start_lines:
+        return []
+
+    cur_flat = start_flat
+    last_emitted_flat = start_flat
+    dirty_para: Optional[int] = None
+    had_insert_since_emit = False
+    candidates: List[str] = []
+
+    for i, o in enumerate(session_ops):
+        otype = o.get("op_type") if o else None
+        if not otype or otype == "pause" or otype in MARKER_OPS:
+            continue
+
+        para = int(o.get("para_index") or 0)
+        is_nbsp = _is_nbsp_swap_delete(session_ops, i)
+
+        if dirty_para is not None and (para < dirty_para or abs(para - dirty_para) > 1) and cur_flat != last_emitted_flat:
+            candidates.append(cur_flat)
+            last_emitted_flat = cur_flat
+            had_insert_since_emit = False
+        elif otype == "delete" and not is_nbsp and had_insert_since_emit and cur_flat != last_emitted_flat:
+            run_del_len = 0
+            run_has_nl = False
+            for j in range(i, len(session_ops)):
+                nxt = session_ops[j]
+                nt = nxt.get("op_type") if nxt else None
+                if not nt or nt == "pause" or nt in MARKER_OPS:
+                    continue
+                if nt != "delete" or _is_nbsp_swap_delete(session_ops, j):
+                    break
+                txt = nxt.get("text_content") or ""
+                run_del_len += int(nxt.get("length") or len(txt))
+                if "\n" in txt:
+                    run_has_nl = True
+                if run_del_len >= MIN_MID_DELETE_CHARS or run_has_nl:
+                    break
+            if run_del_len >= MIN_MID_DELETE_CHARS or run_has_nl:
+                candidates.append(cur_flat)
+                last_emitted_flat = cur_flat
+                had_insert_since_emit = False
+
+        next_flat = apply_flat_op(cur_flat, o)
+        if next_flat is None:
+            return []
+        cur_flat = next_flat
+
+        if otype in ("insert", "paste"):
+            had_insert_since_emit = True
+            dirty_para = para + (o.get("text_content") or "").count("\n")
+        elif otype == "delete":
+            dirty_para = para
+
+    end_disp_lines, _, _ = flat_to_display_with_blocks(cur_flat)
+    if end_lines is not None and end_disp_lines != end_lines:
+        return []
+
+    filtered: List[Dict[str, Any]] = []
+    prev_lines = list(start_lines) if start_lines is not None else start_disp_lines
+    for cand_flat in candidates:
+        lines, l2b, lwb = flat_to_display_with_blocks(cand_flat)
+        if lines == prev_lines:
+            continue
+        filtered.append({
+            "lines": lines,
+            "line_to_block": l2b,
+            "line_word_base": lwb,
+        })
+        prev_lines = lines
+
+    final_end_lines = list(end_lines) if end_lines is not None else end_disp_lines
+    orig_start_lines = list(start_lines) if start_lines is not None else start_disp_lines
+    if filtered and orig_start_lines != final_end_lines and filtered[-1]["lines"] == final_end_lines:
+        filtered.pop()
+
+    if len(filtered) > max_frames:
+        step = len(filtered) / max_frames
+        return [filtered[min(len(filtered) - 1, int(k * step))] for k in range(max_frames)]
+    return filtered
 
 
 # ── Delta & WPM Packing ─────────────────────────────────────────────────────
@@ -642,6 +926,7 @@ def _build_chapter_export(
     mode: str,
     device_aliases: Dict[str, str],
     salt: bytes,
+    include_in_session: bool = True,
 ) -> Tuple[Dict[str, Any], Dict[str, int]]:
     from routes.chapter_history import _md_to_html, _read_chapter_md
     import zlib
@@ -701,10 +986,68 @@ def _build_chapter_export(
             "device_id": raw_dev,
             "prose_hash": sr["prose_hash"],
             "is_live": False,
+            "html": html,
             "lines": lines,
             "line_to_block": line_to_block,
             "line_word_base": line_word_base,
         })
+
+    # Splice synthetic closing frames for sealed zero-net-change sessions whose start and
+    # end snapshots were both deduped against their predecessor's prose_hash.
+    if include_in_session and raw_frames:
+        has_frame = {f["session_id"] for f in raw_frames if f.get("session_id")}
+        latest_idx_by_sid: Dict[str, int] = {}
+        for idx, rf in enumerate(raw_frames):
+            if rf.get("session_id"):
+                latest_idx_by_sid[rf["session_id"]] = idx
+        sess_by_hash = {s["session_hash"]: s for s in sess_rows if s.get("session_hash")}
+
+        for s in sess_rows:
+            sid = s["id"]
+            if sid in has_frame or not s.get("session_hash") or s.get("focus_mode") == "kamikaze":
+                continue
+            s_ops = ops_by_sess.get(sid, [])
+            if not s_ops or any(o.get("op_type") in MARKER_OPS for o in s_ops):
+                continue
+
+            anchor_idx = -1
+            prev_s = sess_by_hash.get(s.get("previous_session_hash")) if s.get("previous_session_hash") else None
+            if prev_s and prev_s["id"] in latest_idx_by_sid:
+                anchor_idx = latest_idx_by_sid[prev_s["id"]]
+            elif s.get("device_id"):
+                for j in range(len(raw_frames) - 1, -1, -1):
+                    if raw_frames[j].get("device_id") == s["device_id"]:
+                        anchor_idx = j
+                        break
+            if anchor_idx < 0 and raw_frames:
+                anchor_idx = len(raw_frames) - 1
+            if anchor_idx < 0:
+                continue
+
+            anchor = raw_frames[anchor_idx]
+            if not build_mid_session_frames(
+                anchor["html"], anchor["html"], s_ops, anchor["lines"], anchor["lines"]
+            ):
+                continue
+
+            insert_at = anchor_idx + 1
+            raw_frames.insert(insert_at, {
+                "session_id": sid,
+                "kind": "session",
+                "label": None,
+                "device_id": s.get("device_id") or anchor["device_id"],
+                "prose_hash": anchor["prose_hash"],
+                "is_live": False,
+                "html": anchor["html"],
+                "lines": list(anchor["lines"]),
+                "line_to_block": list(anchor["line_to_block"]),
+                "line_word_base": list(anchor["line_word_base"]),
+            })
+            for existing_sid, existing_idx in list(latest_idx_by_sid.items()):
+                if existing_idx >= insert_at:
+                    latest_idx_by_sid[existing_sid] = existing_idx + 1
+            latest_idx_by_sid[sid] = insert_at
+            has_frame.add(sid)
 
     # Find an open unsealed session on this device if live text extends past last snapshot
     open_sess = None
@@ -712,7 +1055,14 @@ def _build_chapter_export(
         if not s["session_hash"] and s["device_id"] == sync_core.DEVICE_ID:
             open_sess = s
             break
-    if not raw_frames or raw_frames[-1]["lines"] != live_lines:
+    append_live = (not raw_frames or raw_frames[-1]["lines"] != live_lines)
+    if not append_live and include_in_session and open_sess and open_sess.get("focus_mode") != "kamikaze":
+        open_ops = ops_by_sess.get(open_sess["id"], [])
+        if open_ops and build_mid_session_frames(
+            raw_frames[-1]["html"], live_html, open_ops, raw_frames[-1]["lines"], live_lines
+        ):
+            append_live = True
+    if append_live:
         raw_frames.append({
             "session_id": open_sess["id"] if open_sess else None,
             "kind": "live",
@@ -720,17 +1070,120 @@ def _build_chapter_export(
             "device_id": sync_core.DEVICE_ID,
             "prose_hash": hashlib.sha256(live_md.encode("utf-8")).hexdigest(),
             "is_live": True,
+            "html": live_html,
             "lines": live_lines,
             "line_to_block": live_blocks,
             "line_word_base": live_word_base,
         })
 
     parents = compute_frame_parents(raw_frames, sess_rows, sync_core.DEVICE_ID)
+    for fi, rf in enumerate(raw_frames):
+        rf["eff_sid"] = resolve_frame_session_id(raw_frames, parents, fi)
+
+    if include_in_session and raw_frames:
+        expanded_raw: List[Dict[str, Any]] = []
+        expanded_parents: List[int] = []
+        idx_map: Dict[int, int] = {}
+
+        for fi, rf in enumerate(raw_frames):
+            p_orig = parents[fi]
+            p_mapped = idx_map.get(p_orig, -1) if p_orig >= 0 else -1
+            eff_sid = rf.get("eff_sid")
+            sr = sess_by_id.get(eff_sid) if eff_sid else None
+            is_start = (
+                fi + 1 < len(raw_frames)
+                and rf["kind"] != "live"
+                and raw_frames[fi + 1]["kind"] != "live"
+                and bool(eff_sid)
+                and eff_sid == raw_frames[fi + 1].get("eff_sid")
+            )
+            eligible = (
+                fi > 0
+                and not is_start
+                and bool(eff_sid)
+                and sr is not None
+                and sr.get("focus_mode") != "kamikaze"
+                and rf["kind"] not in ("restore", "find_replace", "merge")
+                and p_orig >= 0
+                and bool(ops_by_sess.get(eff_sid))
+            )
+            if eligible:
+                mids = build_mid_session_frames(
+                    raw_frames[p_orig]["html"],
+                    rf["html"],
+                    ops_by_sess[eff_sid],
+                    raw_frames[p_orig]["lines"],
+                    rf["lines"],
+                )
+                for m in mids:
+                    expanded_raw.append({
+                        "session_id": eff_sid,
+                        "eff_sid": eff_sid,
+                        "kind": "mid",
+                        "label": None,
+                        "device_id": rf["device_id"],
+                        "prose_hash": None,
+                        "is_live": False,
+                        "html": "",
+                        "lines": m["lines"],
+                        "line_to_block": m["line_to_block"],
+                        "line_word_base": m["line_word_base"],
+                    })
+                    expanded_parents.append(p_mapped)
+                    p_mapped = len(expanded_raw) - 1
+
+            expanded_raw.append(rf)
+            expanded_parents.append(p_mapped)
+            end_idx = len(expanded_raw) - 1
+
+            # Zero-net-change sealed session at frame 0 (session_end deduped against start)
+            if (
+                fi == 0
+                and not is_start
+                and rf["kind"] == "session"
+                and bool(eff_sid)
+                and sr is not None
+                and sr.get("focus_mode") != "kamikaze"
+                and bool(ops_by_sess.get(eff_sid))
+            ):
+                mids = build_mid_session_frames(
+                    rf["html"], rf["html"], ops_by_sess[eff_sid], rf["lines"], rf["lines"]
+                )
+                if mids:
+                    p_cur = end_idx
+                    for m in mids:
+                        expanded_raw.append({
+                            "session_id": eff_sid,
+                            "eff_sid": eff_sid,
+                            "kind": "mid",
+                            "label": None,
+                            "device_id": rf["device_id"],
+                            "prose_hash": None,
+                            "is_live": False,
+                            "html": "",
+                            "lines": m["lines"],
+                            "line_to_block": m["line_to_block"],
+                            "line_word_base": m["line_word_base"],
+                        })
+                        expanded_parents.append(p_cur)
+                        p_cur = len(expanded_raw) - 1
+                    expanded_raw.append({
+                        **rf,
+                        "lines": list(rf["lines"]),
+                        "line_to_block": list(rf["line_to_block"]),
+                        "line_word_base": list(rf["line_word_base"]),
+                    })
+                    expanded_parents.append(p_cur)
+                    end_idx = len(expanded_raw) - 1
+
+            idx_map[fi] = end_idx
+
+        raw_frames = expanded_raw
+        parents = expanded_parents
 
     # Detect pasted line ranges BEFORE rune redaction so paste replay & badges work in censored mode too.
     for fi, rf in enumerate(raw_frames):
-        eff_sid = resolve_frame_session_id(raw_frames, parents, fi)
-        rf["eff_sid"] = eff_sid
+        eff_sid = rf.get("eff_sid")
         if fi == 0 or not eff_sid or rf["kind"] in ("restore", "find_replace", "merge"):
             continue
         p_idx = parents[fi]
@@ -1057,6 +1510,7 @@ def export_flptm(
     mode: str = "replay",
     export_format: str = "flptm",
     chapter_ids: Optional[List[Any]] = None,
+    include_in_session: bool = True,
 ) -> Dict[str, Any]:
     """Build (and optionally write) a .flptm v1 replay package or standalone .html for one chapter, selected chapters, or the whole book."""
     mode_norm = (mode or "replay").strip().lower()
@@ -1142,7 +1596,10 @@ def export_flptm(
         }
 
         for crow in chap_rows:
-            ch_obj, ch_stats = _build_chapter_export(cur, project_path, crow, mode_norm, device_aliases, salt)
+            ch_obj, ch_stats = _build_chapter_export(
+                cur, project_path, crow, mode_norm, device_aliases, salt,
+                include_in_session=include_in_session,
+            )
             chapters_out.append(ch_obj)
             totals["chapters"] += 1
             for k in ("sessions", "frames", "words_final", "typed_words", "deleted_words", "time_ms"):

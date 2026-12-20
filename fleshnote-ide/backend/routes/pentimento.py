@@ -186,6 +186,7 @@ class ExportFlptmRequest(BaseModel):
     chapter_ids: Optional[List[str | int]] = None
     mode: str = "replay"     # 'replay' | 'censored' | 'verifiable' | 'censored_verifiable'
     format: str = "flptm"    # 'flptm' | 'html'
+    include_in_session: bool = True
 
 
 class InspectFlptmRequest(BaseModel):
@@ -1127,6 +1128,7 @@ def export_flptm_route(req: ExportFlptmRequest):
             mode=req.mode,
             export_format=req.format,
             chapter_ids=req.chapter_ids,
+            include_in_session=req.include_in_session,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

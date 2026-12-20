@@ -472,6 +472,189 @@ class FlptmTests(unittest.TestCase):
         self.assertNotIn("http://", html_txt.lower())
         self.assertNotIn("https://", html_txt.lower())
 
+    def test_in_session_deletions_mid_frames_all_modes_and_html(self):
+        # Single-sitting session on Chapter 2 with an in-session write -> delete -> rewrite
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("")
+        s = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2", snapshot_html="<p></p>"))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T14:00:00Z", op_type="insert", para_index=0, char_offset=0, length=24, text_content="Chapter two SECRET_DRAFT", source="human"),
+                pent.Op(timestamp="2026-12-01T14:00:05Z", op_type="delete", para_index=0, char_offset=12, length=12, text_content="SECRET_DRAFT", source="human"),
+                pent.Op(timestamp="2026-12-01T14:00:10Z", op_type="insert", para_index=0, char_offset=12, length=16, text_content="surviving prose.", source="human"),
+            ],
+        ))
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("Chapter two surviving prose.")
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s["session_id"]))
+
+        for mode in ("replay", "censored", "verifiable", "censored_verifiable"):
+            out_file = os.path.join(self.root, f"ch2_mid_{mode}.flptm")
+            flptm.export_flptm(self.proj, dest_path=out_file, chapter_id="2", mode=mode)
+            with open(out_file, "rb") as f:
+                payload = flptm.decode_flptm(f.read())
+            ch = payload["chapters"][0]
+            mid_indices = [idx for idx, fr in enumerate(ch["frames"]) if fr.get("k") == "mid"]
+            self.assertGreaterEqual(len(mid_indices), 1, f"expected mid frames in {mode}")
+            expanded = flptm.reconstruct_chapter_frames(ch)
+            self.assertEqual(expanded[-1], ["Chapter two surviving prose."])
+
+            if mode in ("replay", "verifiable"):
+                self.assertIn("Chapter two SECRET_DRAFT", expanded[mid_indices[0]])
+            else:
+                raw_json = json.dumps(payload, ensure_ascii=False)
+                self.assertNotIn("SECRET_DRAFT", raw_json)
+                mid_line = expanded[mid_indices[0]][0]
+                self.assertTrue(mid_line.startswith("Chapter two "))
+                tail = mid_line[len("Chapter two "):]
+                self.assertTrue(all(0x10C80 <= ord(c) <= 0x10CB2 for c in tail), mid_line)
+
+            if mode in ("verifiable", "censored_verifiable"):
+                rep = flptm.verify_flptm(payload)
+                self.assertTrue(rep["ok"], rep)
+
+        # Opting out via include_in_session=False omits mid frames
+        out_off = os.path.join(self.root, "ch2_no_mid.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_off, chapter_id="2", mode="replay", include_in_session=False)
+        with open(out_off, "rb") as f:
+            off_payload = flptm.decode_flptm(f.read())
+        self.assertFalse(any(fr.get("k") == "mid" for fr in off_payload["chapters"][0]["frames"]))
+
+        # Standalone HTML includes mid-frame handling in embedded player
+        out_html = os.path.join(self.root, "ch2_mid.html")
+        flptm.export_flptm(self.proj, dest_path=out_html, chapter_id="2", mode="censored", export_format="html")
+        with open(out_html, "r", encoding="utf-8") as f:
+            html_txt = f.read()
+        self.assertNotIn("SECRET_DRAFT", html_txt)
+        self.assertIn("isMidContinuation", html_txt)
+
+    def test_in_session_zero_net_change_and_paragraph_jumps(self):
+        # Zero-net-change sealed session still preserves peak frame
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("")
+        s0 = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2", snapshot_html="<p></p>"))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s0["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T15:00:00Z", op_type="insert", para_index=0, char_offset=0, length=10, text_content="Temp draft", source="human"),
+                pent.Op(timestamp="2026-12-01T15:00:05Z", op_type="delete", para_index=0, char_offset=0, length=10, text_content="Temp draft", source="human"),
+            ],
+        ))
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s0["session_id"]))
+
+        out_zero = os.path.join(self.root, "ch2_zero.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_zero, chapter_id="2", mode="censored")
+        with open(out_zero, "rb") as f:
+            z_payload = flptm.decode_flptm(f.read())
+        ch0 = z_payload["chapters"][0]
+        self.assertTrue(any(fr.get("k") == "mid" for fr in ch0["frames"]))
+        self.assertNotIn("Temp draft", json.dumps(z_payload, ensure_ascii=False))
+        self.assertEqual(flptm.reconstruct_chapter_frames(ch0)[-1], [""])
+
+        # Paragraph jumps preserve chronological order
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("P0\n\nP1\n\nP2\n\nP3")
+        s1 = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2"))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s1["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T16:00:00Z", op_type="insert", para_index=3, char_offset=2, length=4, text_content=" one", source="human"),
+                pent.Op(timestamp="2026-12-01T16:00:05Z", op_type="insert", para_index=0, char_offset=2, length=4, text_content=" two", source="human"),
+                pent.Op(timestamp="2026-12-01T16:00:10Z", op_type="insert", para_index=3, char_offset=6, length=6, text_content=" three", source="human"),
+            ],
+        ))
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("P0 two\n\nP1\n\nP2\n\nP3 one three")
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s1["session_id"]))
+
+        out_jump = os.path.join(self.root, "ch2_jump.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_jump, chapter_id="2", mode="replay")
+        with open(out_jump, "rb") as f:
+            j_payload = flptm.decode_flptm(f.read())
+        expanded = flptm.reconstruct_chapter_frames(j_payload["chapters"][0])
+        self.assertIn(["P0", "P1", "P2", "P3 one"], expanded)
+        self.assertIn(["P0 two", "P1", "P2", "P3 one"], expanded)
+        self.assertEqual(expanded[-1], ["P0 two", "P1", "P2", "P3 one three"])
+
+    def test_snapshotless_zero_net_change_session_after_existing_session(self):
+        # Session 1 establishes "Opening line." with snapshots
+        md2 = os.path.join(self.proj, "md", "chapter_2.md")
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("")
+        s1 = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2", snapshot_html="<p></p>"))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s1["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T17:00:00Z", op_type="insert", para_index=0, char_offset=0, length=13, text_content="Opening line.", source="human"),
+            ],
+        ))
+        with open(md2, "w", encoding="utf-8") as f:
+            f.write("Opening line.")
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s1["session_id"]))
+
+        # Session 2 starts on "Opening line.", writes + deletes everything back to "Opening line."
+        # Both start and end snapshots dedupe against Session 1's prose_hash -> 0 snapshot rows for s2.
+        s2 = pent.session_start(pent.SessionStart(project_path=self.proj, chapter_id="2"))
+        pent.flush(pent.FlushRequest(
+            project_path=self.proj,
+            session_id=s2["session_id"],
+            chapter_id="2",
+            ops=[
+                pent.Op(timestamp="2026-12-01T17:05:00Z", op_type="insert", para_index=0, char_offset=13, length=19, text_content=" SCRAPPED_SESSION_2", source="human"),
+                pent.Op(timestamp="2026-12-01T17:05:05Z", op_type="delete", para_index=0, char_offset=13, length=19, text_content=" SCRAPPED_SESSION_2", source="human"),
+            ],
+        ))
+        pent.session_end(pent.SessionEnd(project_path=self.proj, session_id=s2["session_id"]))
+
+        # Confirm chapter_snapshots truly has 0 rows for s2
+        conn = sqlite3.connect(os.path.join(self.proj, "fleshnote.db"))
+        s2_snap_count = conn.execute(
+            "SELECT COUNT(*) FROM chapter_snapshots WHERE chapter_id='2' AND session_id=?",
+            (s2["session_id"],),
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual(s2_snap_count, 0)
+
+        for mode in ("replay", "censored", "verifiable", "censored_verifiable"):
+            out_file = os.path.join(self.root, f"ch2_snapless_{mode}.flptm")
+            flptm.export_flptm(self.proj, dest_path=out_file, chapter_id="2", mode=mode)
+            with open(out_file, "rb") as f:
+                payload = flptm.decode_flptm(f.read())
+            ch = payload["chapters"][0]
+            mid_indices = [idx for idx, fr in enumerate(ch["frames"]) if fr.get("k") == "mid"]
+            self.assertEqual(len(mid_indices), 1, f"expected 1 mid frame for s2 in {mode}")
+            expanded = flptm.reconstruct_chapter_frames(ch)
+            self.assertEqual(expanded[-1], ["Opening line."])
+            if mode in ("replay", "verifiable"):
+                self.assertEqual(expanded[mid_indices[0]], ["Opening line. SCRAPPED_SESSION_2"])
+            else:
+                self.assertNotIn("SCRAPPED_SESSION_2", json.dumps(payload, ensure_ascii=False))
+                mid_line = expanded[mid_indices[0]][0]
+                self.assertTrue(mid_line.startswith("Opening line. "))
+                tail = mid_line[len("Opening line. "):]
+                self.assertTrue(all(0x10C80 <= ord(c) <= 0x10CB2 for c in tail), mid_line)
+            if mode in ("verifiable", "censored_verifiable"):
+                rep = flptm.verify_flptm(payload)
+                self.assertTrue(rep["ok"], rep)
+
+        out_off = os.path.join(self.root, "ch2_snapless_off.flptm")
+        flptm.export_flptm(self.proj, dest_path=out_off, chapter_id="2", mode="replay", include_in_session=False)
+        with open(out_off, "rb") as f:
+            off_payload = flptm.decode_flptm(f.read())
+        self.assertFalse(any(fr.get("k") == "mid" for fr in off_payload["chapters"][0]["frames"]))
+
 
 if __name__ == "__main__":
     unittest.main()
