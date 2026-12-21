@@ -34,6 +34,7 @@ hidden_imports = [
     'export.render_txt',
     'export.render_md',
     'export.render_html',
+    'export.render_ao3',
     'export.render_docx',
     'export.render_pdf',
     'export.render_epub',

@@ -62,6 +62,7 @@ class ExportTests(unittest.TestCase):
         yield "txt", o["txt"]
         yield "md", o["md"]
         yield "html", o["html"]
+        yield "ao3", o["ao3"]
         yield "pdf", o["pdf"]
         yield "pdf-ms", o["pdf-ms"]
         yield "docx", docx_text(o["docx"])
@@ -176,6 +177,88 @@ class ExportTests(unittest.TestCase):
         self.assertEqual([c.title for c in chapters], ["Fire & Ice <Part Two>"])
         chapters, _ = self.pipe.chapters("prose", ["ch-3"])  # deleted
         self.assertEqual(chapters, [])
+
+    def test_ao3_html_is_sanitizer_safe(self):
+        ao3 = self.out[("prose", "ao3")]
+        for forbidden in ("<!DOCTYPE", "<html", "<head", "<style", "<body", "<script",
+                          "<iframe", "<section", "<aside", "class=", "id=", "style=", "role="):
+            self.assertNotIn(forbidden, ao3, forbidden)
+        self.assertIn("<em>lamps</em>", ao3)
+        self.assertIn("<strong>cold</strong>", ao3)
+        self.assertIn("<s>struck</s>", ao3)
+        self.assertIn("<u>underlined</u>", ao3)
+        self.assertIn("<br />", ao3)
+        self.assertIn("<ul>\n<li>first item</li>\n<li>second item</li>\n</ul>", ao3)
+        self.assertEqual(ao3.count("<hr />"), 3)
+        self.assertIn('<a href="https://example.org" rel="nofollow">link</a>', ao3)
+        self.assertIn("All of them &amp; quickly.", ao3)
+        self.assertIn("Tom &lt;3 Jerry.", ao3)
+
+    def test_ao3_single_vs_multi_chapter_headings(self):
+        single_ch, _ = self.pipe.chapters("prose", ["ch-1"])
+        single_ao3 = self.pipe.render("prose", "ao3", chapters=single_ch)
+        self.assertNotIn("<h2>", single_ao3)
+        self.assertNotIn("<p><em>Chapter 1</em></p>", single_ao3)
+
+        multi_ao3 = self.out[("prose", "ao3")]
+        self.assertIn("<p><em>Chapter 1</em></p>", multi_ao3)
+        self.assertIn("<h2>The Lamps</h2>", multi_ao3)
+        self.assertIn("<h2>Fire &amp; Ice &lt;Part Two&gt;</h2>", multi_ao3)
+
+    def test_ao3_annotations_and_full_mode(self):
+        note = export_fixture.ANNOTATION_TEXT
+        prose_ao3 = self.out[("prose", "ao3")]
+        self.assertNotIn(note, prose_ao3)
+        self.assertNotIn("<strong>Notes</strong>", prose_ao3)
+
+        notes_ao3 = self.out[("notes", "ao3")]
+        self.assertIn("harbor<sup>[1]</sup> slept", notes_ao3)
+        self.assertIn("<p><strong>Notes</strong></p>", notes_ao3)
+        self.assertIn(f"<ol>\n<li>{note}</li>\n</ol>", notes_ao3)
+        self.assertNotIn("id=", notes_ao3)
+
+        full_ao3 = self.out[("full", "ao3")]
+        self.assertIn("<strong>Mara</strong>", full_ao3)
+        self.assertIn("<strong>It was him</strong>", full_ao3)
+        self.assertNotIn("<span", full_ao3)
+        self.assertNotIn("class=", full_ao3)
+
+    def test_ao3_proof_footer_and_url_safety(self):
+        chapters, _ = self.pipe.chapters("prose", ["ch-1"])
+        url = "https://app.fleshnote.org/p/demo123"
+        with_proof = self.pipe.render("prose", "ao3", chapters=chapters, proof_url=url)
+        self.assertIn(
+            f'<hr />\n<p><em>Written in FleshNote · <a href="{url}" rel="nofollow">'
+            "View Pentimento writing replay &amp; proof</a></em></p>",
+            with_proof,
+        )
+
+        for unsafe in ("javascript:alert(1)", "   ", "not-a-url", ""):
+            without = self.pipe.render("prose", "ao3", chapters=chapters, proof_url=unsafe)
+            self.assertNotIn("View Pentimento writing replay", without, unsafe)
+
+        filepath, _, print_html = self.pipe.run("prose", "ao3", chapter_ids=["ch-1"], proof_url=url)
+        self.assertIsNone(print_html)
+        self.assertTrue(filepath.endswith(".html"))
+        self.assertIn("_ao3_", os.path.basename(filepath))
+        self.assertTrue(os.path.exists(filepath))
+        with open(filepath, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), with_proof)
+
+    def test_ao3_preview_and_scrollbars(self):
+        ao3_preview = self.pipe.get_preview("prose", "ao3", chapter_ids=["ch-1"])
+        self.assertIn('id="workskin"', ao3_preview)
+        self.assertIn("<h2>The Lamps</h2>", ao3_preview)
+        self.assertIn("<em>lamps</em>", ao3_preview)
+        self.assertIn("::-webkit-scrollbar", ao3_preview)
+
+        txt_preview = self.pipe.get_preview("prose", "txt", chapter_ids=["ch-1"])
+        self.assertIn("::-webkit-scrollbar", txt_preview)
+        self.assertIn("::-webkit-scrollbar", self.out[("prose", "html")])
+
+        raw = self.pipe.render_raw("prose", "ao3", chapter_ids=["ch-1"])
+        self.assertNotIn("workskin", raw)
+        self.assertNotIn("<style", raw)
 
     # ── layout ───────────────────────────────────────────────────────────
 

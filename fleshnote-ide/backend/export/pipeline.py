@@ -11,11 +11,24 @@ from export.typography import apply_typography
 import export.render_txt as render_txt
 import export.render_md as render_md
 import export.render_html as render_html
+import export.render_ao3 as render_ao3
 import export.render_docx as render_docx
 import export.render_pdf as render_pdf
 import export.render_epub as render_epub
 
-FORMATS = ("txt", "md", "html", "docx", "pdf", "epub")
+FORMATS = ("txt", "md", "html", "ao3", "docx", "pdf", "epub")
+
+
+_PLAIN_PREVIEW_CSS = (
+    "html{background:#111;scrollbar-width:thin;scrollbar-color:#30323a transparent;}"
+    "::-webkit-scrollbar{width:6px;height:6px;}"
+    "::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent;}"
+    "::-webkit-scrollbar-thumb{background:#30323a;border-radius:3px;}"
+    "::-webkit-scrollbar-thumb:hover{background:#4a4e5a;}"
+    "body{margin:0;background:#111;}"
+    "pre{font-family:monospace;font-size:13px;color:#ccc;padding:20px;"
+    "margin:0;white-space:pre-wrap;word-break:break-word;}"
+)
 
 
 class ExportPipeline:
@@ -96,7 +109,8 @@ class ExportPipeline:
     def word_count(chapters) -> int:
         return sum(len(b.plain.split()) for ch in chapters for b in ch.blocks)
 
-    def render(self, content_mode, fmt, book_ready=False, overrides=None, chapters=None, include_cover=False):
+    def render(self, content_mode, fmt, book_ready=False, overrides=None, chapters=None,
+               include_cover=False, proof_url=None):
         """Renders chapters (from chapters()) as str or bytes."""
         title, author = self.project_title, self.author_name
         if fmt == "txt":
@@ -105,6 +119,8 @@ class ExportPipeline:
             return render_md.render(title, author, chapters, content_mode)
         if fmt == "html":
             return render_html.document(title, author, chapters, self.lang)
+        if fmt == "ao3":
+            return render_ao3.render(title, author, chapters, content_mode, proof_url=proof_url)
         if fmt == "docx":
             return render_docx.render(title, author, chapters, content_mode, overrides, book_ready,
                                       word_count=self.word_count(chapters))
@@ -118,19 +134,32 @@ class ExportPipeline:
         raise ValueError("Unknown export format: %s" % fmt)
 
     def get_preview(self, content_mode: str, fmt: str = "html", overrides=None, chapter_ids=None,
-                    book_ready=False):
-        """HTML showing the first selected chapter the way the format renders it."""
-        chapters, _ = self.chapters(content_mode, chapter_ids, limit=1)
+                    book_ready=False, proof_url=None, all_chapters: bool = False):
+        """HTML showing the first selected chapter (or all when all_chapters=True) the way the format renders it."""
+        chapters, _ = self.chapters(content_mode, chapter_ids, limit=None if all_chapters else 1)
         if not chapters:
             return "<p>No chapters to preview.</p>"
         if fmt in ("txt", "md"):
-            text = self.render(content_mode, fmt, chapters=chapters)
-            return ("<html><body style='margin:0;background:#111;'>"
-                    "<pre style='font-family:monospace;font-size:13px;color:#ccc;"
-                    "padding:20px;white-space:pre-wrap;word-break:break-word;'>"
+            text = self.render(content_mode, fmt, chapters=chapters, proof_url=proof_url)
+            return ("<!DOCTYPE html><html><head><meta charset='utf-8' /><style>"
+                    + _PLAIN_PREVIEW_CSS
+                    + "</style></head><body><pre>"
                     + text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                     + "</pre></body></html>")
+        if fmt == "ao3":
+            text = self.render(content_mode, fmt, chapters=chapters, proof_url=proof_url)
+            title = chapters[0].title if len(chapters) == 1 else ""
+            return render_ao3.preview_document(text, chapter_title=title, lang=self.lang)
         return render_html.document(self.project_title, self.author_name, chapters, self.lang)
+
+    def render_raw(self, content_mode: str, fmt: str, overrides=None, chapter_ids=None,
+                   book_ready: bool = False, proof_url=None, all_chapters: bool = False):
+        """Renders the raw output (used by AO3 preview + one-click Copy AO3 HTML)."""
+        chapters, _ = self.chapters(content_mode, chapter_ids, limit=None if all_chapters else 1)
+        if not chapters:
+            return ""
+        return self.render(content_mode, fmt, book_ready=book_ready, overrides=overrides,
+                           chapters=chapters, proof_url=proof_url)
 
     def print_document(self, content_mode: str, book_ready: bool = True, overrides=None,
                        chapter_ids=None, include_cover: bool = False) -> str:
@@ -143,16 +172,21 @@ class ExportPipeline:
         """A new file in the project's exports folder; never overwrites an earlier export."""
         slug = re.sub(r"[^A-Z0-9_\-]+", "_", self.project_title, flags=re.IGNORECASE).strip("_") or "export"
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        base = "%s_%s_%s" % (slug, content_mode, stamp)
-        path = os.path.join(self.export_dir, "%s.%s" % (base, fmt))
+        if fmt == "ao3":
+            ext = "html"
+            base = "%s_%s_ao3_%s" % (slug, content_mode, stamp)
+        else:
+            ext = fmt
+            base = "%s_%s_%s" % (slug, content_mode, stamp)
+        path = os.path.join(self.export_dir, "%s.%s" % (base, ext))
         n = 2
         while os.path.exists(path):
-            path = os.path.join(self.export_dir, "%s_%d.%s" % (base, n, fmt))
+            path = os.path.join(self.export_dir, "%s_%d.%s" % (base, n, ext))
             n += 1
         return path
 
     def run(self, content_mode: str, fmt: str, book_ready: bool = False, overrides=None,
-            chapter_ids=None, include_cover: bool = False):
+            chapter_ids=None, include_cover: bool = False, proof_url: str | None = None):
         """Exports to a new file. Returns (filepath, todo_count, print_html).
 
         A PDF is not written here: print_html is the print document, and the
@@ -162,7 +196,8 @@ class ExportPipeline:
         if fmt not in FORMATS:
             raise ValueError("Unknown export format: %s" % fmt)
         chapters, todo_count = self.chapters(content_mode, chapter_ids)
-        rendered = self.render(content_mode, fmt, book_ready, overrides, chapters, include_cover=include_cover)
+        rendered = self.render(content_mode, fmt, book_ready, overrides, chapters,
+                               include_cover=include_cover, proof_url=proof_url)
         filepath = self.output_path(content_mode, fmt)
         if fmt == "pdf":
             return filepath, todo_count, rendered

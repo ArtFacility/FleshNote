@@ -20,6 +20,12 @@
                 "FIX: Fixed a crash when adding shapes in the cover editor",
                 "Updated Hungarian and Polish translations",
                 "NEW: Pentimento replay & history now highlight Focus Mode sessions by mode and challenge type",
+                "NEW: Export portable .flptm Pentimento replays (with Old Hungarian rune censoring, verifiable SHA-256/TSA receipts, or standalone offline .html players) and play or verify them in the Project Picker Replay tab",
+                "NEW: Pentimento replays now animate in-session deletions, rewrites, zero-net-change edits, and mid-session Kamikaze explosions",
+                "NEW: Book-wide Find & Replace with chapter filtering, case sensitivity, and bulk revert",
+                "NEW: Janitor Link All with disambiguation modal and undo",
+                "NEW: Expanded Cover Editor with layers, templates, custom fonts, and print-wrap PDF export",
+                "NEW: Direct fleshnote.org sign-in, chapter publishing, and replay uploads, plus AO3-ready HTML export with optional proof footer links",
                 "More details on the website (artfacility.xyz)"
             ]
         },

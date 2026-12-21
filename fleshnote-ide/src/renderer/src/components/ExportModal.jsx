@@ -216,7 +216,20 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const [overrideGutter, setOverrideGutter] = useState(null);
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [showProofModal, setShowProofModal] = useState(false);
+  const [proofUrl, setProofUrl] = useState("");
+  const [ao3Copying, setAo3Copying] = useState(false);
+  const [ao3Copied, setAo3Copied] = useState(false);
+  const ao3CopyTimer = useRef(null);
   const printRequest = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (ao3CopyTimer.current) {
+        clearTimeout(ao3CopyTimer.current);
+        ao3CopyTimer.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (chapters && chapters.length > 0 && selectedChapterIds === null) {
@@ -227,6 +240,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const metrics = useMemo(() => getBookMetrics(projectWordCount, trimKey), [projectWordCount, trimKey]);
   const isBookFormat = format === "pdf" || format === "docx";
   const isFlptm = format === "flptm";
+  const isAo3 = format === "ao3";
   const flptmMode = (flptmCensored && flptmVerifiable)
     ? "censored_verifiable"
     : flptmCensored
@@ -263,7 +277,8 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     outer: metrics.outerIn,
     chapter_ids: chapterIdsPayload,
     include_cover: format === "pdf" && bookReady && includeCover,
-  }), [projectPath, contentMode, format, bookReady, trimKey, effectiveFontSize, effectiveGutter, metrics.outerIn, chapterIdsPayload, includeCover]);
+    proof_url: isAo3 && proofUrl.trim() ? proofUrl.trim() : null,
+  }), [projectPath, contentMode, format, bookReady, trimKey, effectiveFontSize, effectiveGutter, metrics.outerIn, chapterIdsPayload, includeCover, isAo3, proofUrl]);
 
   // the page view prints the PDF layout for both PDF and Word, so the format is not part of it
   const printPayload = useMemo(() => ({ ...payload, format: "pdf", include_cover: format === "pdf" && bookReady && includeCover }), // eslint-disable-line react-hooks/exhaustive-deps
@@ -333,6 +348,27 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
       setExporting(false);
     }
   }, [isFlptm, projectPath, chapterIdsPayload, flptmMode, flptmExt, flptmBaseName, payload, noChaptersSelected, t]);
+
+  const handleCopyAo3 = useCallback(async () => {
+    if (!isAo3 || ao3Copying || noChaptersSelected) return;
+    setAo3Copying(true);
+    try {
+      const res = await window.api.exportPreview?.({ ...payload, all_chapters: true });
+      const raw = res?.raw;
+      if (res?.status !== 'success' || typeof raw !== 'string') {
+        throw new Error(res?.message || res?.detail || t('exportModal.exportFailed', 'The export failed.'));
+      }
+      await navigator.clipboard.writeText(raw);
+      setAo3Copied(true);
+      if (ao3CopyTimer.current) clearTimeout(ao3CopyTimer.current);
+      ao3CopyTimer.current = setTimeout(() => setAo3Copied(false), 2000);
+    } catch (e) {
+      console.error("Copy AO3 HTML failed:", e);
+      setResult({ type: 'error', message: e?.message || t('exportModal.exportFailed', 'The export failed.') });
+    } finally {
+      setAo3Copying(false);
+    }
+  }, [isAo3, ao3Copying, noChaptersSelected, payload, t]);
 
   // Reading preview (HTML, EPUB, Markdown, text), debounced; a newer request cancels an older one
   useEffect(() => {
@@ -406,6 +442,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     txt: t('exportModal.formatTxtDesc', "Plain text. All formatting stripped. Chapter breaks as blank lines."),
     md: t('exportModal.formatMdDesc', "Clean portable Markdown. Custom syntax removed. Works in Obsidian, GitHub, etc."),
     html: t('exportModal.formatHtmlDesc', "Self-contained HTML with embedded typography. One file, looks great in any browser."),
+    ao3: t('exportModal.formatAo3Desc', "AO3-ready HTML fragment. Strips styles and scripts, keeps italics, scene breaks and lists — ready to paste into Archive of Our Own."),
     docx: t('exportModal.formatDocxDesc', "Word document with manuscript-standard styles. Ready for editors or further formatting."),
     pdf: t('exportModal.formatPdfDesc', "Print-ready PDF. Optimized page layout, proper margins, publication standard."),
     epub: t('exportModal.formatEpubDesc', "E-book format. Reflowable content for Kindle, Kobo, Apple Books."),
@@ -473,6 +510,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
           chapterIdsPayload={chapterIdsPayload}
           flptmMode={flptmMode}
           defaultFilename={`${flptmBaseName}.flptm`}
+          onUploadedPublicUrl={(url) => { if (url) setProofUrl((prev) => prev || url); }}
         />
 
         <div className="settings-header" style={{ padding: "20px 32px", borderBottom: "1px solid var(--border-subtle)", flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -495,15 +533,38 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
               <div style={{ marginBottom: 26 }}>
                 <SectionLabel>{t('exportModal.stepFormatTitle', "1 · Format")}</SectionLabel>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
-                  {["txt", "md", "html", "docx", "pdf", "epub"].map(f => (
-                    <OptionButton key={f} selected={format === f} onClick={() => setFormat(f)}>
+                  {["txt", "md", "html"].map(f => (
+                    <OptionButton key={f} selected={format === f} onClick={() => setFormat(f)}
+                      style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, ...mono }}>.{f}</div>
+                    </OptionButton>
+                  ))}
+                  <OptionButton
+                    selected={isAo3}
+                    onClick={() => setFormat("ao3")}
+                    style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3 }}
+                  >
+                    <span style={{ fontSize: 13, fontWeight: 600, ...mono }}>AO3</span>
+                    <span style={{
+                      fontSize: 9,
+                      ...mono,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                      opacity: 0.8,
+                    }}>
+                      {t('exportModal.ao3Tag', "HTML")}
+                    </span>
+                  </OptionButton>
+                  {["docx", "pdf", "epub"].map(f => (
+                    <OptionButton key={f} selected={format === f} onClick={() => setFormat(f)}
+                      style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
                       <div style={{ fontSize: 13, fontWeight: 600, ...mono }}>.{f}</div>
                     </OptionButton>
                   ))}
                   <OptionButton
                     selected={isFlptm}
                     onClick={() => setFormat("flptm")}
-                    style={{ gridColumn: "span 2", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+                    style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3 }}
                   >
                     <span style={{ fontSize: 13, fontWeight: 600, ...mono }}>.flptm</span>
                     <span style={{
@@ -511,9 +572,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                       ...mono,
                       textTransform: "uppercase",
                       letterSpacing: "0.08em",
-                      padding: "2px 6px",
-                      border: `1px solid ${isFlptm ? "var(--accent-amber)" : "var(--border-subtle)"}`,
-                      opacity: 0.85,
+                      opacity: 0.8,
                     }}>
                       {t('exportModal.flptmTag', "Replay")}
                     </span>
@@ -657,6 +716,37 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                 </div>
               )}
 
+              {isAo3 && (
+                <div style={{ marginBottom: 26 }}>
+                  <SectionLabel>{t('exportModal.ao3OptionsTitle', "AO3 Options")}</SectionLabel>
+                  <label style={{ display: "block", fontSize: 11, color: "var(--text-secondary)", marginBottom: 6 }}>
+                    {t('exportModal.ao3ProofUrlLabel', "Optional Pentimento proof link")}
+                  </label>
+                  <input
+                    type="url"
+                    value={proofUrl}
+                    onChange={(e) => setProofUrl(e.target.value)}
+                    placeholder="https://app.fleshnote.org/p/..."
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      background: "var(--bg-surface)",
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: 0,
+                      padding: "8px 10px",
+                      color: "var(--text-primary)",
+                      fontSize: 12,
+                      ...mono,
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
+                  />
+                  <div style={hint}>
+                    {t('exportModal.ao3ProofUrlHint', "AO3 strips scripts and iframes, so this appends a plain link to your public Pentimento replay at the bottom.")}
+                  </div>
+                </div>
+              )}
+
               {isBookFormat && (
                 <div>
                   <SectionLabel>{t('exportModal.layoutTitle', "4 · Layout")}</SectionLabel>
@@ -746,7 +836,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                       flptmModeLabel,
                       chapterSummaryLabel,
                     ].filter(Boolean).join(' · ')
-                  : [`.${format}`, layoutSummary, contentModes[contentMode].label].filter(Boolean).join(' · ')}
+                  : [isAo3 ? t('exportModal.ao3Summary', 'AO3 .html') : `.${format}`, layoutSummary, contentModes[contentMode].label].filter(Boolean).join(' · ')}
               </div>
               <button onClick={handleExport} disabled={exporting || noChaptersSelected} style={{
                 width: "100%", padding: "12px 24px", background: (exporting || noChaptersSelected) ? "var(--bg-elevated)" : "var(--accent-amber)",
@@ -754,8 +844,47 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                 fontSize: 12, fontWeight: 600, ...mono, cursor: (exporting || noChaptersSelected) ? "not-allowed" : "pointer",
                 transition: "all 0.15s ease", letterSpacing: "1px", textTransform: "uppercase"
               }}>
-                {exporting ? t('exportModal.exportingBtn', "Exporting…") : t('exportModal.exportBtn', "Export .{{format}}", { format: isFlptm ? flptmExt : format })}
+                {exporting
+                  ? t('exportModal.exportingBtn', "Exporting…")
+                  : isAo3
+                    ? t('exportModal.exportAo3Btn', "Export AO3 .html")
+                    : t('exportModal.exportBtn', "Export .{{format}}", { format: isFlptm ? flptmExt : format })}
               </button>
+              {isAo3 && (
+                <button
+                  type="button"
+                  disabled={ao3Copying || noChaptersSelected}
+                  onClick={handleCopyAo3}
+                  style={{
+                    width: "100%",
+                    marginTop: 8,
+                    padding: "9px 16px",
+                    background: "transparent",
+                    border: `1px solid ${ao3Copied ? "var(--accent-green)" : "var(--border-subtle)"}`,
+                    borderRadius: 0,
+                    color: (ao3Copying || noChaptersSelected)
+                      ? "var(--text-tertiary)"
+                      : ao3Copied
+                        ? "var(--accent-green)"
+                        : "var(--text-primary)",
+                    fontSize: 11,
+                    ...mono,
+                    cursor: (ao3Copying || noChaptersSelected) ? "not-allowed" : "pointer",
+                    opacity: (ao3Copying || noChaptersSelected) ? 0.55 : 1,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  <span>
+                    {ao3Copied
+                      ? t('exportModal.copiedAo3Btn', "Copied AO3 HTML")
+                      : t('exportModal.copyAo3Btn', "Copy AO3 HTML")}
+                  </span>
+                </button>
+              )}
               {isFlptm && !flptmStandaloneHtml && (
                 <button
                   type="button"

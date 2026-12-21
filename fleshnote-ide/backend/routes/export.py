@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 import os
 
+from export import render_ao3
 from export.pipeline import ExportPipeline
 
 router = APIRouter()
@@ -9,7 +10,7 @@ router = APIRouter()
 class ExportRequest(BaseModel):
     project_path: str
     content_mode: str  # 'prose', 'notes', 'full'
-    format: str        # 'txt', 'md', 'html', 'docx', 'pdf', 'epub'
+    format: str        # 'txt', 'md', 'html', 'ao3', 'docx', 'pdf', 'epub'
     book_ready: bool = False
     trim: str = "standard"
     font_size: float | None = None
@@ -17,6 +18,8 @@ class ExportRequest(BaseModel):
     outer: float | None = None
     chapter_ids: list[str | int] | None = None  # None = export all chapters
     include_cover: bool = False
+    proof_url: str | None = None
+    all_chapters: bool = False
 
 
 def _overrides(request: ExportRequest) -> dict:
@@ -42,6 +45,7 @@ def export_project(request: ExportRequest):
             overrides=_overrides(request),
             chapter_ids=request.chapter_ids,
             include_cover=request.include_cover,
+            proof_url=request.proof_url,
         )
         response = {
             "status": "print" if print_html is not None else "success",
@@ -84,12 +88,37 @@ def export_preview(request: ExportRequest):
 
     try:
         pipeline = ExportPipeline(request.project_path)
+        if request.format == "ao3":
+            chapters, _ = pipeline.chapters(
+                request.content_mode,
+                request.chapter_ids,
+                limit=None if request.all_chapters else 1,
+            )
+            if not chapters:
+                return {"status": "success", "html": "<p>No chapters to preview.</p>", "raw": ""}
+            raw_text = pipeline.render(
+                request.content_mode,
+                request.format,
+                book_ready=request.book_ready,
+                overrides=_overrides(request),
+                chapters=chapters,
+                proof_url=request.proof_url,
+            )
+            title = chapters[0].title if len(chapters) == 1 else ""
+            html_preview = render_ao3.preview_document(raw_text, chapter_title=title, lang=pipeline.lang)
+            return {
+                "status": "success",
+                "html": html_preview,
+                "raw": raw_text,
+            }
         html_preview = pipeline.get_preview(
             content_mode=request.content_mode,
             fmt=request.format,
             overrides=_overrides(request),
             chapter_ids=request.chapter_ids,
             book_ready=request.book_ready,
+            proof_url=request.proof_url,
+            all_chapters=request.all_chapters,
         )
         return {
             "status": "success",

@@ -37,6 +37,7 @@ export default function PlatformProofModal({
   chapterIdsPayload,
   flptmMode = 'replay',
   defaultFilename = 'replay.flptm',
+  onUploadedPublicUrl,
 }) {
   const { t } = useTranslation()
 
@@ -216,6 +217,9 @@ export default function PlatformProofModal({
       }
       const publicUrl = res.public_url || res.proof?.public_url || ''
       const dashboardUrl = res.url || res.proof?.url || ''
+      if (publicUrl) {
+        onUploadedPublicUrl?.(publicUrl)
+      }
       setUploadResult({
         replaced: Boolean(res.replaced),
         alreadyUploaded: Boolean(res.already_uploaded),

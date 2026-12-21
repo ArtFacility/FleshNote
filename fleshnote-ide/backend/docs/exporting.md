@@ -11,6 +11,7 @@ FleshNote exports the manuscript in six formats, from a plain backup to a print-
 - **.epub (E-Book)**: reflowable EPUB 3 with a title page, a table of contents and the manuscript's language.
 - **.md (Markdown)**: emphasis, links, lists and footnotes as Markdown, for Obsidian, GitHub and the like.
 - **.html**: one self-contained file with the font embedded; follows the reader's light or dark mode.
+- **AO3 HTML (`ao3`)**: an Archive of Our Own–ready HTML fragment (basic semantic tags only, no styles or scripts) with an optional Pentimento proof footer link.
 - **.txt**: plain text, notes collected at the end.
 
 Every format gets book typography (curly quotes in the manuscript language, em dashes, ellipses). Deleted chapters are never exported, and a new export never overwrites an earlier one.

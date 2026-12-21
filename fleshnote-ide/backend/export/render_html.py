@@ -156,7 +156,11 @@ ul, ol { margin: 0.6em 0 0.6em 1.5em; padding: 0; }
 def document(project_title, author_name, chapters, lang="en", title_page=True) -> str:
     """The standalone, self-contained .html export (also used for the preview)."""
     css = font_faces() + _SHARED_CSS + """
-html { background: #f4f1ea; }
+html { background: #f4f1ea; scrollbar-width: thin; scrollbar-color: rgba(0,0,0,0.22) transparent; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.22); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,0.38); }
 body { font-family: 'Crimson Pro', Georgia, 'Times New Roman', serif; font-size: 1.2rem; line-height: 1.6;
        color: #222; max-width: 34em; margin: 0 auto; padding: 3em 1.5em 6em; background: #fffdf8;
        box-shadow: 0 0 30px rgba(0,0,0,0.06); text-rendering: optimizeLegibility; }
@@ -173,7 +177,10 @@ p.scene { text-align: center; margin: 1em 0; letter-spacing: 0.3em; color: #777;
 .footnotes { margin-top: 2.5em; padding-top: 0.6em; border-top: 1px solid #ddd; font-size: 0.85em; color: #555; }
 .footnotes ol { margin-left: 1.2em; }
 @media (prefers-color-scheme: dark) {
-  html { background: #161513; } body { background: #1f1d1a; color: #ddd8cc; box-shadow: none; }
+  html { background: #161513; scrollbar-color: rgba(255,255,255,0.2) transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.35); }
+  body { background: #1f1d1a; color: #ddd8cc; box-shadow: none; }
   .chapter-label, p.scene, header.title-page .author, .footnotes { color: #a39d90; }
 }
 """

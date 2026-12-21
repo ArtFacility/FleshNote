@@ -1336,10 +1336,11 @@ backup on any error**.
 ## Manuscript export (`routes/export.py`, `export/`)
 
 ### `POST /api/project/export`
-Exports the selected chapters to a new file in the project's `exports/` folder: `{ project_path, content_mode: "prose" | "notes" | "full", format: "txt" | "md" | "html" | "docx" | "pdf" | "epub", book_ready, trim: "pocket" | "standard" | "large", font_size, gutter, outer, chapter_ids }` → `{ status, filepath, warnings? }`.
+Exports the selected chapters to a new file in the project's `exports/` folder: `{ project_path, content_mode: "prose" | "notes" | "full", format: "txt" | "md" | "html" | "ao3" | "docx" | "pdf" | "epub", book_ready, trim: "pocket" | "standard" | "large", font_size, gutter, outer, chapter_ids, proof_url? }` → `{ status, filepath, warnings? }`.
 - `book_ready` applies to PDF and DOCX: a trim-size book (mirrored margins with `gutter` on the binding side, page numbers) when true, standard manuscript format (US Letter, 1-inch margins, 12 pt double-spaced, "Surname / TITLE / page" header) when false.
+- `ao3` emits an AO3-allowlisted HTML fragment (no `<style>`, `<script>`, `<span>`, `class=`, or `id=` attributes) saved as `{Title}_{mode}_ao3_{timestamp}.html`, optionally appending a plain Pentimento replay link when a valid `http(s)://` `proof_url` is supplied.
 - Deleted chapters are never exported. `chapter_ids: null` means all chapters.
-- File names are `{Title}_{mode}_{timestamp}.{ext}` and never overwrite an earlier export.
+- File names are `{Title}_{mode}_{timestamp}.{ext}` (or `{Title}_{mode}_ao3_{timestamp}.html` for AO3) and never overwrite an earlier export.
 - **PDF:** the backend writes nothing. It answers `{ status: "print", filepath, html }`; the Electron main process prints `html` with Chromium (`printToPDF`, `preferCSSPageSize`) to `filepath` and returns `status: "success"` to the renderer.
 - `warnings` reports how many `#TODO` notes were left out.
 
@@ -1347,7 +1348,7 @@ Exports the selected chapters to a new file in the project's `exports/` folder: 
 Same body; `{ status, html }`: the PDF print document for the selected chapters, nothing written. The main process (`api:exportPrintPreview`) prints it in memory and hands the PDF bytes to the export window, which draws the real pages with pdf.js.
 
 ### `POST /api/project/export/preview`
-Same body; `{ status, html }` showing the first selected chapter (HTML formats as the reading view, TXT and MD as plain text).
+Same body (plus optional `all_chapters: bool`); `{ status, html, raw? }` showing the first selected chapter (HTML formats as the reading view; TXT and MD as plain text; `ao3` renders an AO3-styled reading preview in `html` and also returns the bare pasteable fragment in `raw` for one-click clipboard copy).
 
 ## Book cover, alpha (`routes/cover.py`)
 
