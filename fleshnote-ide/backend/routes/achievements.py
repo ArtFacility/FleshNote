@@ -86,13 +86,13 @@ def get_achievements(request: ProjectAchievementsRequest):
         # 1. Gather Metrics (every query failure-safe)
 
         # Words (Sum of all chapter word counts)
-        total_words = _safe_scalar(cursor, "SELECT SUM(word_count) as total FROM chapters WHERE status != 'planned'")
+        total_words = _safe_scalar(cursor, "SELECT SUM(word_count) as total FROM chapters WHERE status != 'planned' AND deleted = 0")
 
         # Entities (Count of characters)
-        total_entities = _safe_scalar(cursor, "SELECT COUNT(*) as total FROM characters")
+        total_entities = _safe_scalar(cursor, "SELECT COUNT(*) as total FROM characters WHERE deleted = 0")
 
         # Twists
-        total_twists = _safe_scalar(cursor, "SELECT COUNT(*) as total FROM twists")
+        total_twists = _safe_scalar(cursor, "SELECT COUNT(*) as total FROM twists WHERE deleted = 0")
 
         # Ruthless (Deleted Words)
         total_deleted = _safe_scalar(cursor, "SELECT SUM(deleted_words) as total FROM stat_logs")
@@ -104,7 +104,7 @@ def get_achievements(request: ProjectAchievementsRequest):
         night_ops = _safe_scalar(cursor, """
             SELECT COUNT(*) as total FROM pentimento_ops
             WHERE op_type IN ('insert', 'delete', 'paste')
-              AND CAST(strftime('%H', timestamp) AS INTEGER) BETWEEN 0 AND 5
+              AND CAST(strftime('%H', timestamp, 'localtime') AS INTEGER) BETWEEN 0 AND 5
         """)
 
         # Marathon: longest continuous session span, in minutes
@@ -159,7 +159,7 @@ def get_achievements(request: ProjectAchievementsRequest):
         # --- Easter Eggs & Quirks Data Aggregation ---
 
         # Outliner & Discovery & All According to Plan
-        blocks_count = int(_safe_scalar(cursor, "SELECT COUNT(*) as total FROM planner_blocks"))
+        blocks_count = int(_safe_scalar(cursor, "SELECT COUNT(*) as total FROM planner_blocks WHERE deleted = 0"))
 
         metrics["outliner"] = 1 if (blocks_count >= 5 and total_words < 100) else 0
         metrics["discovery"] = 1 if (total_words >= 2000 and blocks_count == 0) else 0
@@ -169,20 +169,20 @@ def get_achievements(request: ProjectAchievementsRequest):
         metrics["chekhov"] = int(_safe_scalar(cursor, """
             SELECT MAX(f_count) as max_f
             FROM (
-                SELECT COUNT(*) as f_count FROM foreshadowings GROUP BY twist_id
+                SELECT COUNT(*) as f_count FROM foreshadowings WHERE deleted = 0 GROUP BY twist_id
             )
         """))
 
         # Beta Reader
-        non_beta_chapters = int(_safe_scalar(cursor, "SELECT COUNT(*) as total FROM chapters WHERE status NOT IN ('revised', 'final') AND status != 'planned'"))
-        actual_chapters = int(_safe_scalar(cursor, "SELECT COUNT(*) as total FROM chapters WHERE status != 'planned'"))
+        non_beta_chapters = int(_safe_scalar(cursor, "SELECT COUNT(*) as total FROM chapters WHERE status NOT IN ('revised', 'final') AND status != 'planned' AND deleted = 0"))
+        actual_chapters = int(_safe_scalar(cursor, "SELECT COUNT(*) as total FROM chapters WHERE status != 'planned' AND deleted = 0"))
         metrics["beta"] = 1 if (actual_chapters > 0 and non_beta_chapters == 0) else 0
 
         # Planet of Steves
         max_steves = int(_safe_scalar(cursor, """
             SELECT MAX(c_count) as max_c
             FROM (
-                SELECT COUNT(*) as c_count FROM characters GROUP BY lower(name)
+                SELECT COUNT(*) as c_count FROM characters WHERE deleted = 0 GROUP BY lower(name)
             )
         """))
         metrics["steves"] = 1 if max_steves >= 3 else 0
@@ -193,7 +193,8 @@ def get_achievements(request: ProjectAchievementsRequest):
                 SELECT ks.world_time as knowledge_time, c.birth_date
                 FROM knowledge_states ks
                 JOIN characters c ON ks.character_id = c.id
-                WHERE ks.world_time IS NOT NULL AND c.birth_date IS NOT NULL
+                WHERE ks.deleted = 0 AND c.deleted = 0
+                  AND ks.world_time IS NOT NULL AND c.birth_date IS NOT NULL
                   AND ks.world_time != '' AND c.birth_date != ''
             """)
             asspull_rows = cursor.fetchall()

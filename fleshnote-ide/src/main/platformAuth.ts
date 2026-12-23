@@ -61,6 +61,33 @@ export interface PlatformProof {
   [key: string]: unknown
 }
 
+export interface PlatformReviewProject {
+  id: string
+  title: string
+  desktop_id: string
+  created_at?: string
+  version?: number
+  notes_published_at?: string | null
+  snapshot_size?: number
+  storage_bytes?: number
+  [key: string]: unknown
+}
+
+export interface PlatformReviewSendScope {
+  entities?: boolean
+  with_secrets?: boolean
+  plot?: boolean
+  chapter_ids?: string[] | null
+}
+
+export interface PlatformReviewLinkOptions {
+  expiry_days?: number
+  reviewer_label?: string
+  reviewer_handle?: string
+  locked?: boolean
+  chapter_ids?: string[]
+}
+
 export interface PlatformManager {
   readonly baseUrl: string
   getStatus: () => Promise<PlatformStatusResult>
@@ -145,6 +172,43 @@ export interface PlatformManager {
       }
     | PlatformErrorResult
   >
+  listReviewProjects: () => Promise<
+    { status: 'ok'; projects: PlatformReviewProject[] } | PlatformErrorResult
+  >
+  sendReviewToPlatform: (payload: {
+    project_path: string
+    filename?: string
+    scope?: PlatformReviewSendScope
+    create_link?: boolean
+    link_options?: PlatformReviewLinkOptions
+  }) => Promise<
+    | {
+        status: 'ok'
+        project_id: string
+        version: number
+        dashboard_url: string
+        feedback_url: string
+        link_url?: string
+        link_expires_at?: string
+        link_warning?: string
+      }
+    | PlatformErrorResult
+  >
+  pullPlatformFeedback: (payload: {
+    project_path: string
+    desktop_id?: string
+    platform_project_id?: string
+  }) => Promise<
+    | {
+        status: 'ok'
+        unpublished: boolean
+        version: number | null
+        platform_project_id: string
+        feedback_url: string
+        results: unknown[]
+      }
+    | PlatformErrorResult
+  >
 }
 
 export interface CreatePlatformAuthDeps {
@@ -187,7 +251,15 @@ const ERROR_MESSAGES: Record<string, string> = {
   work_limit_reached: 'Daily publishing limit reached.',
   title_invalid: 'Title is invalid.',
   moderation_hold: 'This chapter is currently held for moderation.',
-  not_found: 'Item not found on app.fleshnote.org.'
+  not_found: 'Item not found on app.fleshnote.org.',
+  birth_date_required: 'Set your birth date on app.fleshnote.org/welcome before continuing.',
+  quota_exceeded: 'Your app.fleshnote.org review project limit has been reached.',
+  storage_full: 'Your app.fleshnote.org review storage quota is full.',
+  project_limit_reached: 'Maximum number of review projects reached for your plan.',
+  storage_limit_reached: 'Platform review storage limit reached.',
+  not_published: 'The reviewer has not published their feedback yet.',
+  bad_archive: 'The exported project archive could not be read by the platform.',
+  unreadable_file: 'The uploaded project file could not be read.'
 }
 
 function mapPlatformError(status: number, data: unknown, fallbackMessage?: string): PlatformErrorResult {
@@ -1149,6 +1221,288 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
     }
   }
 
+  async function listReviewProjects(): Promise<
+    { status: 'ok'; projects: PlatformReviewProject[] } | PlatformErrorResult
+  > {
+    try {
+      const res = await authedFetch('/api/projects')
+      const data = await safeJson(res)
+      if (!res.ok) return mapPlatformError(res.status, data)
+      const rawList = Array.isArray(data)
+        ? data
+        : data && typeof data === 'object' && Array.isArray((data as { projects?: unknown }).projects)
+          ? (data as { projects: unknown[] }).projects
+          : []
+      const projects = rawList.filter(
+        (p): p is PlatformReviewProject =>
+          Boolean(p && typeof p === 'object' && typeof (p as { id?: unknown }).id === 'string')
+      )
+      return { status: 'ok' as const, projects }
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
+  async function sendReviewToPlatform({
+    project_path,
+    filename,
+    scope,
+    create_link,
+    link_options
+  }: {
+    project_path: string
+    filename?: string
+    scope?: PlatformReviewSendScope
+    create_link?: boolean
+    link_options?: PlatformReviewLinkOptions
+  }): Promise<
+    | {
+        status: 'ok'
+        project_id: string
+        version: number
+        dashboard_url: string
+        feedback_url: string
+        link_url?: string
+        link_expires_at?: string
+        link_warning?: string
+      }
+    | PlatformErrorResult
+  > {
+    if (!project_path) {
+      return {
+        status: 'error' as const,
+        code: 'invalid_request',
+        message: 'Project path is required.'
+      }
+    }
+
+    const tmpZip = join(os.tmpdir(), `fn-review-${crypto.randomUUID()}.flnote`)
+    let buf: Buffer
+    try {
+      await backendPost('/api/project/export-flnote', {
+        project_path,
+        dest_path: tmpZip
+      })
+      buf = await fs.promises.readFile(tmpZip)
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'export_failed',
+        message: err instanceof Error ? err.message : 'Failed to package .flnote project.'
+      }
+    } finally {
+      try {
+        await fs.promises.unlink(tmpZip)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    try {
+      const mp = buildMultipartFile({
+        fieldName: 'file',
+        filename: filename || 'project.flnote',
+        contentType: 'application/zip',
+        data: buf
+      })
+      const upRes = await authedFetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': mp.contentType },
+        body: new Uint8Array(mp.body)
+      })
+      const upData = (await safeJson(upRes)) as { upload_id?: unknown } | null
+      if (!upRes.ok || typeof upData?.upload_id !== 'string' || !upData.upload_id) {
+        return mapPlatformError(upRes.status, upData, 'Failed to upload project for review.')
+      }
+
+      const finPayload: Record<string, unknown> = {
+        scope: {
+          manuscript: true,
+          entities: Boolean(scope?.entities),
+          with_secrets: Boolean(scope?.entities && scope?.with_secrets),
+          plot: Boolean(scope?.plot),
+          ...(Array.isArray(scope?.chapter_ids) ? { chapter_ids: scope.chapter_ids } : {})
+        }
+      }
+      const finRes = await authedFetch(
+        `/api/projects/upload/${encodeURIComponent(upData.upload_id)}/finalize`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(finPayload)
+        }
+      )
+      const finData = (await safeJson(finRes)) as {
+        id?: unknown
+        project_id?: unknown
+        version?: unknown
+      } | null
+      const projectId =
+        typeof finData?.id === 'string' && finData.id
+          ? finData.id
+          : typeof finData?.project_id === 'string'
+            ? finData.project_id
+            : ''
+      if (!finRes.ok || !projectId) {
+        return mapPlatformError(finRes.status, finData, 'Failed to finalize review project.')
+      }
+
+      const version = typeof finData?.version === 'number' ? finData.version : 1
+      let linkUrl: string | undefined
+      let linkExpiresAt: string | undefined
+      let linkWarning: string | undefined
+
+      if (create_link) {
+        try {
+          const linkBody: Record<string, unknown> = {
+            expiry_days: link_options?.expiry_days ?? 30
+          }
+          if (link_options?.reviewer_label?.trim()) {
+            linkBody.reviewer_label = link_options.reviewer_label.trim()
+          }
+          if (link_options?.reviewer_handle?.trim()) {
+            linkBody.reviewer_handle = link_options.reviewer_handle.trim()
+          }
+          if (typeof link_options?.locked === 'boolean') {
+            linkBody.locked = link_options.locked
+          }
+          if (Array.isArray(link_options?.chapter_ids)) {
+            linkBody.chapter_ids = link_options.chapter_ids
+          }
+          const linkRes = await authedFetch(
+            `/api/projects/${encodeURIComponent(projectId)}/links`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(linkBody)
+            }
+          )
+          const linkData = (await safeJson(linkRes)) as {
+            url?: unknown
+            expires_at?: unknown
+          } | null
+          if (linkRes.ok && typeof linkData?.url === 'string' && linkData.url) {
+            linkUrl = linkData.url.startsWith('http') ? linkData.url : `${baseUrl}${linkData.url}`
+            if (typeof linkData.expires_at === 'string') {
+              linkExpiresAt = linkData.expires_at
+            }
+          } else {
+            linkWarning = mapPlatformError(
+              linkRes.status,
+              linkData,
+              'Project uploaded, but the review link could not be created.'
+            ).message
+          }
+        } catch (err) {
+          linkWarning =
+            err instanceof Error
+              ? err.message
+              : 'Project uploaded, but the review link could not be created.'
+        }
+      }
+
+      return {
+        status: 'ok' as const,
+        project_id: projectId,
+        version,
+        dashboard_url: `${baseUrl}/dashboard`,
+        feedback_url: `${baseUrl}/dashboard/projects/${encodeURIComponent(projectId)}/feedback`,
+        ...(linkUrl ? { link_url: linkUrl } : {}),
+        ...(linkExpiresAt ? { link_expires_at: linkExpiresAt } : {}),
+        ...(linkWarning ? { link_warning: linkWarning } : {})
+      }
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
+  async function pullPlatformFeedback({
+    project_path,
+    desktop_id,
+    platform_project_id
+  }: {
+    project_path: string
+    desktop_id?: string
+    platform_project_id?: string
+  }): Promise<
+    | {
+        status: 'ok'
+        unpublished: boolean
+        version: number | null
+        platform_project_id: string
+        feedback_url: string
+        results: unknown[]
+      }
+    | PlatformErrorResult
+  > {
+    const listed = await listReviewProjects()
+    if (listed.status !== 'ok') {
+      return listed
+    }
+    const matched = listed.projects.find((p) => {
+      if (platform_project_id && p.id === platform_project_id) return true
+      if (desktop_id && p.desktop_id && p.desktop_id === desktop_id) return true
+      return false
+    })
+    if (!matched) {
+      return {
+        status: 'error' as const,
+        code: 'not_uploaded',
+        message: 'This project has not been uploaded to app.fleshnote.org for review yet.'
+      }
+    }
+
+    const feedbackUrl = `${baseUrl}/dashboard/projects/${encodeURIComponent(matched.id)}/feedback`
+    const version = typeof matched.version === 'number' ? matched.version : null
+    if (!matched.notes_published_at) {
+      return {
+        status: 'ok' as const,
+        unpublished: true,
+        version,
+        platform_project_id: matched.id,
+        feedback_url: feedbackUrl,
+        results: []
+      }
+    }
+
+    try {
+      const res = await authedFetch(
+        `/api/projects/${encodeURIComponent(matched.id)}/feedback/export`
+      )
+      const data = await safeJson(res)
+      if (!res.ok || !data || typeof data !== 'object') {
+        return mapPlatformError(res.status, data, 'Failed to download online feedback.')
+      }
+      const imported = (await backendPost('/api/review/import-payload', {
+        project_path,
+        payload: data,
+        source: 'app.fleshnote.org'
+      })) as { results?: unknown[] } | null
+      return {
+        status: 'ok' as const,
+        unpublished: false,
+        version,
+        platform_project_id: matched.id,
+        feedback_url: feedbackUrl,
+        results: Array.isArray(imported?.results) ? imported.results : []
+      }
+    } catch (err) {
+      return {
+        status: 'error' as const,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Network error.'
+      }
+    }
+  }
+
   return {
     get baseUrl() {
       return baseUrl
@@ -1165,6 +1519,9 @@ export function createPlatformAuth({ getAppVersion, userDataPath, backendPost }:
     deleteProof,
     uploadFlptmBuffer,
     publishFlptm,
-    publishChapters
+    publishChapters,
+    listReviewProjects,
+    sendReviewToPlatform,
+    pullPlatformFeedback
   }
 }

@@ -241,6 +241,8 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
   const isBookFormat = format === "pdf" || format === "docx";
   const isFlptm = format === "flptm";
   const isAo3 = format === "ao3";
+  const isRoyalRoad = format === "royalroad";
+  const supportsProofFooter = isAo3 || isRoyalRoad || format === "md" || format === "epub";
   const flptmMode = (flptmCensored && flptmVerifiable)
     ? "censored_verifiable"
     : flptmCensored
@@ -277,8 +279,8 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     outer: metrics.outerIn,
     chapter_ids: chapterIdsPayload,
     include_cover: format === "pdf" && bookReady && includeCover,
-    proof_url: isAo3 && proofUrl.trim() ? proofUrl.trim() : null,
-  }), [projectPath, contentMode, format, bookReady, trimKey, effectiveFontSize, effectiveGutter, metrics.outerIn, chapterIdsPayload, includeCover, isAo3, proofUrl]);
+    proof_url: supportsProofFooter && proofUrl.trim() ? proofUrl.trim() : null,
+  }), [projectPath, contentMode, format, bookReady, trimKey, effectiveFontSize, effectiveGutter, metrics.outerIn, chapterIdsPayload, includeCover, supportsProofFooter, proofUrl]);
 
   // the page view prints the PDF layout for both PDF and Word, so the format is not part of it
   const printPayload = useMemo(() => ({ ...payload, format: "pdf", include_cover: format === "pdf" && bookReady && includeCover }), // eslint-disable-line react-hooks/exhaustive-deps
@@ -349,8 +351,8 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
     }
   }, [isFlptm, projectPath, chapterIdsPayload, flptmMode, flptmExt, flptmBaseName, payload, noChaptersSelected, t]);
 
-  const handleCopyAo3 = useCallback(async () => {
-    if (!isAo3 || ao3Copying || noChaptersSelected) return;
+  const handleCopyWebHtml = useCallback(async () => {
+    if ((!isAo3 && !isRoyalRoad) || ao3Copying || noChaptersSelected) return;
     setAo3Copying(true);
     try {
       const res = await window.api.exportPreview?.({ ...payload, all_chapters: true });
@@ -358,17 +360,32 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
       if (res?.status !== 'success' || typeof raw !== 'string') {
         throw new Error(res?.message || res?.detail || t('exportModal.exportFailed', 'The export failed.'));
       }
-      await navigator.clipboard.writeText(raw);
+      if (isRoyalRoad && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        try {
+          const doc = new DOMParser().parseFromString(raw, 'text/html');
+          const plain = (doc.body?.textContent || '').trim() || raw;
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              'text/html': new Blob([raw], { type: 'text/html' }),
+              'text/plain': new Blob([plain], { type: 'text/plain' }),
+            }),
+          ]);
+        } catch {
+          await navigator.clipboard.writeText(raw);
+        }
+      } else {
+        await navigator.clipboard.writeText(raw);
+      }
       setAo3Copied(true);
       if (ao3CopyTimer.current) clearTimeout(ao3CopyTimer.current);
       ao3CopyTimer.current = setTimeout(() => setAo3Copied(false), 2000);
     } catch (e) {
-      console.error("Copy AO3 HTML failed:", e);
+      console.error("Copy HTML failed:", e);
       setResult({ type: 'error', message: e?.message || t('exportModal.exportFailed', 'The export failed.') });
     } finally {
       setAo3Copying(false);
     }
-  }, [isAo3, ao3Copying, noChaptersSelected, payload, t]);
+  }, [isAo3, isRoyalRoad, ao3Copying, noChaptersSelected, payload, t]);
 
   // Reading preview (HTML, EPUB, Markdown, text), debounced; a newer request cancels an older one
   useEffect(() => {
@@ -532,7 +549,7 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
 
               <div style={{ marginBottom: 26 }}>
                 <SectionLabel>{t('exportModal.stepFormatTitle', "1 · Format")}</SectionLabel>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
                   {["txt", "md", "html"].map(f => (
                     <OptionButton key={f} selected={format === f} onClick={() => setFormat(f)}
                       style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
@@ -553,6 +570,22 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                       opacity: 0.8,
                     }}>
                       {t('exportModal.ao3Tag', "HTML")}
+                    </span>
+                  </OptionButton>
+                  <OptionButton
+                    selected={isRoyalRoad}
+                    onClick={() => setFormat("royalroad")}
+                    style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3 }}
+                  >
+                    <span style={{ fontSize: 12, fontWeight: 600, ...mono }}>Royal Road</span>
+                    <span style={{
+                      fontSize: 9,
+                      ...mono,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                      opacity: 0.8,
+                    }}>
+                      {t('exportModal.royalRoadTag', "RICH HTML")}
                     </span>
                   </OptionButton>
                   {["docx", "pdf", "epub"].map(f => (
@@ -716,9 +749,15 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                 </div>
               )}
 
-              {isAo3 && (
+              {supportsProofFooter && (
                 <div style={{ marginBottom: 26 }}>
-                  <SectionLabel>{t('exportModal.ao3OptionsTitle', "AO3 Options")}</SectionLabel>
+                  <SectionLabel>
+                    {isAo3
+                      ? t('exportModal.ao3OptionsTitle', "AO3 Options")
+                      : isRoyalRoad
+                        ? t('exportModal.royalRoadOptionsTitle', "Royal Road Options")
+                        : t('exportModal.proofFooterSection', "Verification Footer")}
+                  </SectionLabel>
                   <label style={{ display: "block", fontSize: 11, color: "var(--text-secondary)", marginBottom: 6 }}>
                     {t('exportModal.ao3ProofUrlLabel', "Optional Pentimento proof link")}
                   </label>
@@ -742,7 +781,9 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                     }}
                   />
                   <div style={hint}>
-                    {t('exportModal.ao3ProofUrlHint', "AO3 strips scripts and iframes, so this appends a plain link to your public Pentimento replay at the bottom.")}
+                    {isAo3
+                      ? t('exportModal.ao3ProofUrlHint', "AO3 strips scripts and iframes, so this appends a plain link to your public Pentimento replay at the bottom.")
+                      : t('exportModal.proofUrlHint', "Appends a plain link to your public Pentimento replay at the end of the export.")}
                   </div>
                 </div>
               )}
@@ -836,7 +877,15 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                       flptmModeLabel,
                       chapterSummaryLabel,
                     ].filter(Boolean).join(' · ')
-                  : [isAo3 ? t('exportModal.ao3Summary', 'AO3 .html') : `.${format}`, layoutSummary, contentModes[contentMode].label].filter(Boolean).join(' · ')}
+                  : [
+                      isAo3
+                        ? t('exportModal.ao3Summary', 'AO3 .html')
+                        : isRoyalRoad
+                          ? t('exportModal.royalRoadSummary', 'Royal Road .html')
+                          : `.${format}`,
+                      layoutSummary,
+                      contentModes[contentMode].label,
+                    ].filter(Boolean).join(' · ')}
               </div>
               <button onClick={handleExport} disabled={exporting || noChaptersSelected} style={{
                 width: "100%", padding: "12px 24px", background: (exporting || noChaptersSelected) ? "var(--bg-elevated)" : "var(--accent-amber)",
@@ -848,13 +897,15 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                   ? t('exportModal.exportingBtn', "Exporting…")
                   : isAo3
                     ? t('exportModal.exportAo3Btn', "Export AO3 .html")
-                    : t('exportModal.exportBtn', "Export .{{format}}", { format: isFlptm ? flptmExt : format })}
+                    : isRoyalRoad
+                      ? t('exportModal.exportRoyalRoadBtn', "Export Royal Road .html")
+                      : t('exportModal.exportBtn', "Export .{{format}}", { format: isFlptm ? flptmExt : format })}
               </button>
-              {isAo3 && (
+              {(isAo3 || isRoyalRoad) && (
                 <button
                   type="button"
                   disabled={ao3Copying || noChaptersSelected}
-                  onClick={handleCopyAo3}
+                  onClick={handleCopyWebHtml}
                   style={{
                     width: "100%",
                     marginTop: 8,
@@ -879,9 +930,13 @@ export default function ExportModal({ isOpen, onClose, projectPath, projectConfi
                   }}
                 >
                   <span>
-                    {ao3Copied
-                      ? t('exportModal.copiedAo3Btn', "Copied AO3 HTML")
-                      : t('exportModal.copyAo3Btn', "Copy AO3 HTML")}
+                    {isRoyalRoad
+                      ? (ao3Copied
+                        ? t('exportModal.copiedRoyalRoadBtn', "Copied for Royal Road")
+                        : t('exportModal.copyRoyalRoadBtn', "Copy for Royal Road"))
+                      : (ao3Copied
+                        ? t('exportModal.copiedAo3Btn', "Copied AO3 HTML")
+                        : t('exportModal.copyAo3Btn', "Copy AO3 HTML"))}
                   </span>
                 </button>
               )}

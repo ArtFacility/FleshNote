@@ -55,6 +55,43 @@ class CalendarUpdate(BaseModel):
     updates: dict  # { config_key: config_value, ... }
 
 
+class RenameMonthsRequest(BaseModel):
+    project_path: str
+    renames: dict[str, str]
+    dry_run: bool = False
+
+
+_DATE_COLUMNS = (
+    ("chapters", "world_time"),
+    ("characters", "birth_date"),
+    ("groups", "founded_date"),
+    ("group_memberships", "joined_date"),
+    ("group_memberships", "left_date"),
+    ("location_weather_states", "world_time"),
+    ("knowledge_states", "world_time"),
+    ("character_relationships", "world_time"),
+    ("world_times", "world_date"),
+    ("image_references", "world_time"),
+)
+_MONTH_IN_DATE_RE = re.compile(r"^(\s*(?:\d+\s+)?)([^,]+?)(\s*,\s*-?\d.*)$")
+
+
+def rename_month_in_date(date_str: str | None, renames_lower: dict[str, str]) -> str | None:
+    """Rewrite the month name inside a canonical world date string using a
+    lowercase-old -> new mapping, returning None if unchanged or unparsed."""
+    if not date_str or not renames_lower:
+        return None
+    m = _MONTH_IN_DATE_RE.match(date_str)
+    if not m:
+        return None
+    old_key = m.group(2).strip().lower()
+    new_name = renames_lower.get(old_key)
+    if not new_name:
+        return None
+    rewritten = f"{m.group(1)}{new_name}{m.group(3)}"
+    return rewritten if rewritten != date_str else None
+
+
 class AgeCalculation(BaseModel):
     project_path: str
     birth_date: str     # Free-text birth date string
@@ -102,6 +139,61 @@ def get_calendar_config(req: ProjectPath):
             config[key] = val
 
     return {"config": config}
+
+
+@router.post("/api/project/calendar/rename-months")
+def rename_calendar_months(req: RenameMonthsRequest):
+    """Count or rewrite saved world-date strings across project tables when
+    calendar months are renamed. Applies all renames in one transaction so
+    swapped names never chase each other."""
+    renames_lower: dict[str, str] = {}
+    for k, v in (req.renames or {}).items():
+        old_clean = str(k or "").strip()
+        new_clean = str(v or "").strip()
+        if old_clean and new_clean and old_clean.lower() != new_clean.lower():
+            renames_lower[old_clean.lower()] = new_clean
+    if not renames_lower:
+        return {"status": "ok", "count": 0, "updated": 0}
+
+    conn = _get_db(req.project_path)
+    try:
+        cursor = conn.cursor()
+        existing_tables = {
+            r[0] for r in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        from sync_core import log_change
+
+        count = 0
+        updated = 0
+        for table, column in _DATE_COLUMNS:
+            if table not in existing_tables:
+                continue
+            cols = {r[1] for r in cursor.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "id" not in cols or column not in cols:
+                continue
+            rows = cursor.execute(
+                f"SELECT id, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} != ''"
+            ).fetchall()
+            for row in rows:
+                rewritten = rename_month_in_date(row[column], renames_lower)
+                if rewritten is None:
+                    continue
+                count += 1
+                if not req.dry_run:
+                    cursor.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (rewritten, row["id"]))
+                    log_change(cursor, table, str(row["id"]), {column: rewritten})
+                    updated += 1
+        if not req.dry_run:
+            conn.commit()
+        return {"status": "ok", "count": count, "updated": updated}
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 @router.post("/api/project/calendar/update")
@@ -161,6 +253,61 @@ def update_calendar_config(req: CalendarUpdate):
             config[key] = val
 
     return {"config": config}
+
+
+@router.post("/api/project/calendar/rename-months")
+def rename_calendar_months(req: RenameMonthsRequest):
+    """Count or rewrite saved world-date strings across project tables when
+    calendar months are renamed. Applies all renames in one transaction so
+    swapped names never chase each other."""
+    renames_lower: dict[str, str] = {}
+    for k, v in (req.renames or {}).items():
+        old_clean = str(k or "").strip()
+        new_clean = str(v or "").strip()
+        if old_clean and new_clean and old_clean.lower() != new_clean.lower():
+            renames_lower[old_clean.lower()] = new_clean
+    if not renames_lower:
+        return {"status": "ok", "count": 0, "updated": 0}
+
+    conn = _get_db(req.project_path)
+    try:
+        cursor = conn.cursor()
+        existing_tables = {
+            r[0] for r in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        from sync_core import log_change
+
+        count = 0
+        updated = 0
+        for table, column in _DATE_COLUMNS:
+            if table not in existing_tables:
+                continue
+            cols = {r[1] for r in cursor.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "id" not in cols or column not in cols:
+                continue
+            rows = cursor.execute(
+                f"SELECT id, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} != ''"
+            ).fetchall()
+            for row in rows:
+                rewritten = rename_month_in_date(row[column], renames_lower)
+                if rewritten is None:
+                    continue
+                count += 1
+                if not req.dry_run:
+                    cursor.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (rewritten, row["id"]))
+                    log_change(cursor, table, str(row["id"]), {column: rewritten})
+                    updated += 1
+        if not req.dry_run:
+            conn.commit()
+        return {"status": "ok", "count": count, "updated": updated}
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 @router.post("/api/project/calendar/calculate-age")

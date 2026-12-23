@@ -848,13 +848,22 @@ def save_chapter_content(req: ChapterSave, background_tasks: BackgroundTasks):
 
         import datetime
 
-        if last_log:
+        if last_log and last_log["timestamp"]:
             # Check if this log is less than 60 seconds old
-            log_time = datetime.datetime.fromisoformat(last_log["timestamp"])
-            now = datetime.datetime.utcnow()
-            diff_seconds = (now - log_time).total_seconds()
+            diff_seconds = 999
+            try:
+                raw_ts = str(last_log["timestamp"]).strip().replace(" ", "T")
+                if raw_ts.endswith(("Z", "z")):
+                    raw_ts = raw_ts[:-1] + "+00:00"
+                log_time = datetime.datetime.fromisoformat(raw_ts)
+                if log_time.tzinfo is not None:
+                    log_time = log_time.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                diff_seconds = (now - log_time).total_seconds()
+            except ValueError:
+                diff_seconds = 999
 
-            if diff_seconds < 60:
+            if 0 <= diff_seconds < 60:
                 # Update existing row instead of spamming new rows
                 updated_new_words = last_log["new_words"] + new_words
                 updated_deleted_words = last_log["deleted_words"] + deleted_words

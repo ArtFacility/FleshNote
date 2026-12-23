@@ -398,11 +398,17 @@ def export_flnote(request: ExportFlnoteRequest):
     raise HTTPException(status_code=404, detail="Database not found in project folder")
   if not request.dest_path.lower().endswith(project_io.PROJECT_EXT):
     raise HTTPException(status_code=400, detail="Destination must end with .flnote")
-  if os.path.exists(request.dest_path):
-    raise HTTPException(status_code=400, detail="Destination file already exists")
+  os.makedirs(os.path.dirname(request.dest_path) or ".", exist_ok=True)
+  tmp_path = f"{request.dest_path}.tmp.{uuid.uuid4().hex[:8]}"
   try:
-    project_io.zip_project(request.project_path, request.dest_path)
+    project_io.zip_project(request.project_path, tmp_path)
+    os.replace(tmp_path, request.dest_path)
   except Exception as e:
+    if os.path.exists(tmp_path):
+      try:
+        os.remove(tmp_path)
+      except OSError:
+        pass
     raise HTTPException(status_code=500, detail=f"Export failed: {e}")
   return {"status": "ok", "path": request.dest_path}
 

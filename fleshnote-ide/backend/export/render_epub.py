@@ -3,6 +3,7 @@ import uuid
 
 from ebooklib import epub
 
+from export.render_ao3 import _valid_proof_url
 from export.render_html import _chapter_html, esc
 
 _CSS = """
@@ -18,13 +19,14 @@ p.scene { text-align: center; margin: 1em 0; }
 blockquote { margin: 0.8em 1.5em; }
 .note-ref { font-size: 0.7em; vertical-align: super; line-height: 0; }
 .footnotes { margin-top: 2em; font-size: 0.85em; border-top: 1px solid #999; }
+.proof-footer { text-align: center; text-indent: 0; margin-top: 2em; font-size: 0.85em; }
 .entity.char, .entity.group, .twist { font-weight: bold; }
 .entity.loc, .entity.item, .entity.lore, .foreshadow, .epistemic { font-style: italic; }
 a { text-decoration: none; }
 """
 
 
-def render(project_title, author_name, chapters, lang="en", identifier=None, cover_png=None) -> bytes:
+def render(project_title, author_name, chapters, lang="en", identifier=None, cover_png=None, proof_url=None) -> bytes:
     """A reflowable EPUB 3 with a title page, a table of contents and one file per
     chapter. cover_png (bytes) becomes the book's cover image."""
     book = epub.EpubBook()
@@ -40,8 +42,13 @@ def render(project_title, author_name, chapters, lang="en", identifier=None, cov
     book.add_item(style)
 
     title_page = epub.EpubHtml(title=project_title, file_name="title.xhtml", lang=lang)
-    title_page.content = '<h1 class="book-title">%s</h1>%s' % (
-        esc(project_title), '<p class="author">%s</p>' % esc(author_name) if author_name else "")
+    safe_proof = _valid_proof_url(proof_url)
+    proof_html = (
+        '<p class="proof-footer"><em>Written in FleshNote \u00b7 <a href="%s">'
+        "View Pentimento writing replay &amp; proof</a></em></p>" % esc(safe_proof)
+    ) if safe_proof else ""
+    title_page.content = '<h1 class="book-title">%s</h1>%s%s' % (
+        esc(project_title), '<p class="author">%s</p>' % esc(author_name) if author_name else "", proof_html)
     title_page.add_item(style)
     book.add_item(title_page)
 

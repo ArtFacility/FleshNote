@@ -31,6 +31,7 @@ import ReviewImportSummary from './ReviewImportSummary'
 import HistoryPanel from './HistoryPanel'
 import changelogData from '../changelog.json'
 import WelcomeBackPrompt from './WelcomeBackPrompt'
+import { maybeOpenPlatformAction } from '../utils/platformErrors'
 
 function getJanitorDismissKey(projectPath, chapterId) {
   let token
@@ -349,6 +350,9 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
   const [showExportModal, setShowExportModal] = useState(false)
   const [showExportChooser, setShowExportChooser] = useState(false)
   const [showSendReview, setShowSendReview] = useState(false)
+  const [sendReviewMode, setSendReviewMode] = useState('file')
+  const [platformCanSync, setPlatformCanSync] = useState(false)
+  const [platformLoggedIn, setPlatformLoggedIn] = useState(false)
   const [showImportModal, setShowImportModal] = useState(false)
   const [showSyncModal, setShowSyncModal] = useState(false)
   const [showRemoteSyncModal, setShowRemoteSyncModal] = useState(false)
@@ -435,7 +439,16 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
     }
   }, [projectPath])
   useEffect(() => { refreshReviews() }, [refreshReviews])
+  useEffect(() => {
+    if (!window.api?.platformGetStatus || !window.api?.platformPullFeedback) return
+    window.api.platformGetStatus().then((st) => {
+      setPlatformCanSync(!st?.web_unsupported)
+      setPlatformLoggedIn(Boolean(st?.logged_in))
+    }).catch(() => {})
+  }, [])
   const [reviewImportResults, setReviewImportResults] = useState(null)
+  const [pullingOnline, setPullingOnline] = useState(false)
+  const [pullStatus, setPullStatus] = useState(null)
   const handleHistoryRestored = useCallback((contentHtml, wordCount, chapId) => {
     const cid = chapId || activeChapter?.id
     if (!cid) return
@@ -878,6 +891,63 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
     await window.api.deleteReceivedReview({ project_path: projectPath, id: review.id })
     refreshReviews()
   }, [projectPath, refreshReviews])
+  const handlePullOnlineReviews = useCallback(async () => {
+    if (!projectPath || !window.api?.platformPullFeedback) return
+    setPullingOnline(true)
+    setPullStatus(null)
+    try {
+      const res = await window.api.platformPullFeedback({
+        project_path: projectPath,
+        desktop_id: projectConfig?.project_id || '',
+      })
+      if (res?.status === 'ok') {
+        if (res.unpublished) {
+          setPullStatus({
+            isError: false,
+            message: t('reviews.pullUnpublished', 'Uploaded (v{{version}}), but reviewers have not published any feedback yet.', { version: res.version || 1 }),
+            url: res.feedback_url,
+          })
+          openReviewsPanel(true)
+          return
+        }
+        await refreshReviews()
+        openReviewsPanel(true)
+        if ((res.results || []).length > 0) {
+          setReviewImportResults(res.results)
+        } else {
+          setPullStatus({
+            isError: false,
+            message: t('reviews.pullEmpty', 'No feedback notes or scores found yet.'),
+            url: res.feedback_url,
+          })
+        }
+        return
+      }
+      if (res?.code === 'not_logged_in') {
+        setPullStatus({
+          isError: true,
+          message: t('reviews.pullSignIn', 'Log in to app.fleshnote.org (Options → Send for review…) before pulling online feedback.'),
+        })
+        openReviewsPanel(true)
+        return
+      }
+      const actionUrl = maybeOpenPlatformAction(res)
+      setPullStatus({
+        isError: true,
+        message: res?.message || t('reviews.pullFailed', 'Could not fetch online feedback.'),
+        ...(actionUrl ? { url: actionUrl } : {}),
+      })
+      openReviewsPanel(true)
+    } catch (err) {
+      setPullStatus({
+        isError: true,
+        message: err?.message || t('reviews.pullFailed', 'Could not fetch online feedback.'),
+      })
+      openReviewsPanel(true)
+    } finally {
+      setPullingOnline(false)
+    }
+  }, [projectPath, projectConfig?.project_id, refreshReviews, openReviewsPanel, t])
   const openReviewNotes = reviewsData.notes.filter(n => n.status === 'open').length
 
   // ── Refresh entities (after creating new ones) ─────
@@ -1373,7 +1443,7 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
               </span>
             </button>
           )}
-          {!focusMode && mainView === 'editor' && (reviewsData.reviews.length > 0 || reviewsData.copies.length > 0) && (
+          {!focusMode && mainView === 'editor' && (reviewsData.reviews.length > 0 || reviewsData.copies.length > 0 || Boolean(pullStatus)) && (
             <button
               className="ide-header-btn"
               title={t('reviews.toggleTitle', 'Toggle Reviews Panel')}
@@ -1449,7 +1519,7 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
                 </button>
                 <div style={{ height: 1, background: 'var(--border-subtle)', margin: '6px 0' }} />
                 <button
-                  onClick={() => { setShowHeaderMenu(false); setShowSendReview(true); }}
+                  onClick={() => { setShowHeaderMenu(false); setSendReviewMode(platformLoggedIn ? 'online' : 'file'); setShowSendReview(true); }}
                   style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 16px', paddingInlineStart: 42, background: 'transparent', border: 'none', color: 'var(--text-primary)', fontFamily: 'var(--font-mono)', fontSize: 12, cursor: 'pointer', textAlign: 'start', width: '100%' }}
                   onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-surface)'}
                   onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
@@ -1464,6 +1534,16 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
                 >
                   {t('ide.importReviews', 'Import reviews…')}
                 </button>
+                {platformCanSync && (
+                  <button
+                    onClick={() => { setShowHeaderMenu(false); handlePullOnlineReviews(); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 16px', paddingInlineStart: 42, background: 'transparent', border: 'none', color: 'var(--text-primary)', fontFamily: 'var(--font-mono)', fontSize: 12, cursor: 'pointer', textAlign: 'start', width: '100%' }}
+                    onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-surface)'}
+                    onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                  >
+                    {t('ide.pullOnlineReviews', 'Pull online reviews')}
+                  </button>
+                )}
                 <div style={{ height: 1, background: 'var(--border-subtle)', margin: '6px 0' }} />
                 <button
                   onClick={() => { setShowHeaderMenu(false); setShowSyncChooser(true); }}
@@ -2092,7 +2172,7 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
                     onBeforeRestore={async () => { try { await janitorActionsRef.current?.pauseRecording?.() } catch { /* noop */ } }}
                     onAfterRestore={() => janitorActionsRef.current?.resumeRecording?.()}
                   />
-                  {(reviewsData.reviews.length > 0 || reviewsData.copies.length > 0) && (
+                  {(reviewsData.reviews.length > 0 || reviewsData.copies.length > 0 || Boolean(pullStatus)) && (
                     <ReviewsPanel
                       data={reviewsData}
                       chapters={chapters}
@@ -2105,6 +2185,10 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
                       canApplyNote={(note) => !!janitorActionsRef.current?.canReplacePassage?.([note.anchor_text, note.quote_text], note.anchor_hint || 0)}
                       onOpenChapter={(ch) => { setMainView('editor'); loadChapter(ch) }}
                       onImport={handleImportReviews}
+                      onPullOnline={platformCanSync ? handlePullOnlineReviews : undefined}
+                      pullingOnline={pullingOnline}
+                      pullStatus={pullStatus}
+                      onOpenExternalUrl={(url) => window.api.platformOpenUrl?.(url)}
                       onDeleteReview={handleDeleteReceivedReview}
                       onRevokeCopy={handleRevokeCopy}
                     />
@@ -2243,10 +2327,15 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
 
       <SendForReviewModal
         isOpen={showSendReview}
-        onClose={() => { setShowSendReview(false); refreshReviews() }}
+        onClose={() => {
+          setShowSendReview(false)
+          refreshReviews()
+          window.api?.platformGetStatus?.().then((st) => setPlatformLoggedIn(Boolean(st?.logged_in))).catch(() => {})
+        }}
         projectPath={projectPath}
         projectConfig={projectConfig}
         chapters={chapters}
+        initialMode={sendReviewMode}
       />
 
       <ExportChooserModal
@@ -2254,7 +2343,7 @@ export default function FleshNoteIDE({ projectConfig, projectPath, onCloseProjec
         onClose={() => setShowExportChooser(false)}
         projectPath={projectPath}
         onPickManuscript={() => { setShowExportChooser(false); setShowExportModal(true) }}
-        onPickReview={() => { setShowExportChooser(false); setShowSendReview(true) }}
+        onPickReview={() => { setShowExportChooser(false); setSendReviewMode('file'); setShowSendReview(true) }}
       />
 
       <ImportModal

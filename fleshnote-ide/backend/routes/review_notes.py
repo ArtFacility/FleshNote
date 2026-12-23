@@ -19,10 +19,12 @@ from pydantic import BaseModel
 
 from routes.review_export import (
     LABEL_MAX,
+    _text,
     _u16_index_of,
     _utf16_units,
     clean_notes,
     clean_scores,
+    is_feedback_package,
     load_package,
     peek,
     plain_view,
@@ -42,6 +44,12 @@ _TAG_RE = re.compile(r"<[^>]*>")
 class ImportReviewsRequest(BaseModel):
     project_path: str
     package_paths: list[str]
+
+
+class ImportPayloadRequest(BaseModel):
+    project_path: str
+    payload: dict
+    source: str = "platform"
 
 
 class ProjectRequest(BaseModel):
@@ -99,6 +107,17 @@ def _chapter_texts(project_path: str, conn) -> dict:
     return out
 
 
+def _chapter_raw_lengths(project_path: str, conn) -> dict[str, int]:
+    """UTF-16 length of each chapter's raw markdown file, used as fallback
+    denominator for `near` when a feedback payload omits `snapshot.chapters`."""
+    from routes.review_export import _read_md
+    out: dict[str, int] = {}
+    for row in conn.execute("SELECT id, md_filename FROM chapters WHERE deleted = 0"):
+        raw_md = _read_md(project_path, row["md_filename"])
+        out[str(row["id"])] = len(_utf16_units(raw_md))
+    return out
+
+
 def _find_quote(text: str, quote: str, near: float):
     """Where a reviewer's quote sits in the chapter now: the exact occurrence
     closest to where it used to be (`near`, as a fraction of the chapter),
@@ -135,10 +154,218 @@ def _copy_key(pkg: dict, path: str) -> str:
     return "legacy:%s|%s|%s" % (review_id_of(pkg), pkg.get("reviewer_label") or os.path.basename(path), first)
 
 
-def import_package(conn, project_path: str, path: str, chapters: dict) -> dict:
+def _upsert_review_group(
+    conn,
+    chapters: dict,
+    raw_lengths: dict[str, int],
+    sent_lengths: dict[str, int],
+    *,
+    group_key: str,
+    review_id: str,
+    label: str,
+    finished_at: str,
+    notes: list[dict],
+    scores: list[dict],
+    path_label: str,
+) -> dict:
+    """Insert or update one `received_reviews` row and all of its `review_notes`
+    deterministically from `group_key`, preserving author-set note statuses."""
     from sync_core import log_change, _now_iso
 
-    raw = load_package(path)
+    now = _now_iso()
+    review_row_id = str(uuid.uuid5(_ID_NS, "review|" + group_key))
+    scores_json = json.dumps(scores, ensure_ascii=False)
+    cur = conn.cursor()
+
+    review_values = {
+        "review_id": review_id,
+        "reviewer_label": label,
+        "finished_at": str(finished_at or "")[:40],
+        "imported_at": now,
+        "scores": scores_json,
+        "updated_at": now,
+        "deleted": 0,
+    }
+    exists = cur.execute("SELECT 1 FROM received_reviews WHERE id = ?", (review_row_id,)).fetchone()
+    if exists:
+        cur.execute("UPDATE received_reviews SET review_id=?, reviewer_label=?, finished_at=?, imported_at=?, "
+                    "scores=?, updated_at=?, deleted=?, deleted_at=NULL WHERE id=?",
+                    (*review_values.values(), review_row_id))
+    else:
+        cur.execute("INSERT INTO received_reviews (id, review_id, reviewer_label, finished_at, imported_at, "
+                    "scores, updated_at, deleted) VALUES (?,?,?,?,?,?,?,?)",
+                    (review_row_id, *review_values.values()))
+    log_change(cur, "received_reviews", review_row_id, review_values)
+
+    added = updated = unanchored = skipped = 0
+    for n in notes:
+        text = chapters.get(n["chapter_id"])
+        if text is None:
+            skipped += 1  # the chapter was deleted since the file was sent
+            continue
+        quote = editor_plain_text(n["anchor_quote"]).strip()
+        denom = sent_lengths.get(n["chapter_id"]) or raw_lengths.get(n["chapter_id"]) or len(_utf16_units(text)) or 1
+        near = n["anchor_start"] / max(denom, 1)
+        hit = _find_quote(text, quote, min(near, 1.0)) if quote else None
+        values = {
+            "received_review_id": review_row_id,
+            "chapter_id": n["chapter_id"],
+            "category": n["category"],
+            "body": n["body"],
+            "suggestion": n["suggestion"],
+            "quote_text": quote,
+            "anchor_text": _u16_slice(text, *hit) if hit else "",
+            "anchor_hint": hit[0] if hit else int(min(near, 1.0) * len(_utf16_units(text))),
+            "anchored": 1 if hit else 0,
+            "reviewer_label": label,
+            "noted_at": n["updated_at"] or n["created_at"],
+            "updated_at": now,
+        }
+        if not hit:
+            unanchored += 1
+        note_id = str(uuid.uuid5(_ID_NS, "note|%s|%s" % (group_key, n["id"])))
+        row = cur.execute("SELECT * FROM review_notes WHERE id = ?", (note_id,)).fetchone()
+        if row:
+            changed = {k: v for k, v in values.items() if row[k] != v and k != "updated_at"}
+            if row["deleted"]:
+                # the author removed this review earlier and imported it again
+                changed["deleted"] = 0
+            if changed:
+                changed["updated_at"] = now
+                sets = ", ".join("%s = ?" % k for k in changed)
+                cur.execute("UPDATE review_notes SET %s WHERE id = ?" % sets, (*changed.values(), note_id))
+                log_change(cur, "review_notes", note_id, changed)
+                updated += 1
+        else:
+            values.update({"status": "open", "deleted": 0})
+            cols = ", ".join(values)
+            cur.execute("INSERT INTO review_notes (id, %s) VALUES (?, %s)" % (cols, ", ".join("?" * len(values))),
+                        (note_id, *values.values()))
+            log_change(cur, "review_notes", note_id, values)
+            added += 1
+    return {"path": path_label, "status": "ok", "id": review_row_id, "reviewer_label": label,
+            "added": added, "updated": updated, "unanchored": unanchored, "skipped": skipped}
+
+
+def _build_reviewer_map(raw_reviewers) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(raw_reviewers, dict):
+        for k, v in raw_reviewers.items():
+            lid = _text(k, 64)
+            lbl = _text(v, LABEL_MAX)
+            if lid and lbl:
+                out[lid] = lbl
+    elif isinstance(raw_reviewers, list):
+        for r in raw_reviewers:
+            if not isinstance(r, dict):
+                continue
+            lid = _text(r.get("link_id") or r.get("id"), 64)
+            lbl = _text(r.get("reviewer_label") or r.get("label"), LABEL_MAX)
+            if lid and lbl:
+                out[lid] = lbl
+    return out
+
+
+def import_feedback_payload(
+    conn,
+    project_path: str,
+    payload: dict,
+    chapters: dict,
+    raw_lengths: dict[str, int] | None = None,
+    source: str = "platform",
+) -> list[dict]:
+    """Import a `fleshnote-feedback/1` JSON payload from `app.fleshnote.org`,
+    separating notes/scores by `link_id` or `reviewer_label` when present."""
+    if not is_feedback_package(payload):
+        return [{"path": source, "status": "error", "error": "unreadable",
+                 "message": "Not a FleshNote feedback file"}]
+
+    live_project = _project_id(project_path)
+    desktop_id = str(payload.get("desktop_id") or "")
+    title = str(payload.get("title") or "")
+    if desktop_id and live_project and desktop_id != live_project:
+        return [{"path": source, "status": "error", "error": "wrong_project", "title": title}]
+
+    ver = payload.get("version")
+    ver_tag = f"v{ver}" if ver is not None and str(ver) != "" else "v0"
+    default_label = _text(payload.get("reviewer_label"), LABEL_MAX) or (
+        f"Online review ({ver_tag})" if ver is not None and str(ver) != "" else "Online review"
+    )
+    proj_key = str(payload.get("project_id") or desktop_id or "online")[:64]
+    finished_at = str(payload.get("published_at") or payload.get("exported_at") or "")[:40]
+    reviewer_map = _build_reviewer_map(payload.get("reviewers"))
+
+    buckets: dict[tuple[str, str], dict] = {}
+
+    def _bucket_for(item) -> dict:
+        if isinstance(item, dict):
+            lid = _text(item.get("link_id"), 64)
+            lbl = _text(item.get("reviewer_label"), LABEL_MAX)
+            if lid:
+                bkey = ("link", lid)
+            elif lbl:
+                bkey = ("label", lbl)
+            else:
+                bkey = ("pool", "")
+        else:
+            lbl = ""
+            bkey = ("pool", "")
+        if bkey not in buckets:
+            buckets[bkey] = {"notes": [], "scores": [], "label": lbl}
+        elif lbl and not buckets[bkey]["label"]:
+            buckets[bkey]["label"] = lbl
+        return buckets[bkey]
+
+    for n in payload.get("notes") if isinstance(payload.get("notes"), list) else []:
+        _bucket_for(n)["notes"].append(n)
+    for s in payload.get("scores") if isinstance(payload.get("scores"), list) else []:
+        _bucket_for(s)["scores"].append(s)
+
+    results: list[dict] = []
+    lengths = raw_lengths or {}
+    for (kind, ident), raw_bucket in buckets.items():
+        notes = clean_notes(raw_bucket["notes"])
+        scores = clean_scores(raw_bucket["scores"])
+        if not notes and not scores:
+            continue
+        if kind == "link":
+            group_key = f"platform:{proj_key}:{ver_tag}:link:{ident}"
+            label = reviewer_map.get(ident) or raw_bucket["label"] or (
+                f"Online reviewer ({ver_tag})" if ver is not None and str(ver) != "" else "Online reviewer"
+            )
+        elif kind == "label":
+            group_key = f"platform:{proj_key}:{ver_tag}:reviewer:{ident}"
+            label = ident
+        else:
+            group_key = f"platform:{proj_key}:{ver_tag}"
+            label = default_label
+
+        results.append(_upsert_review_group(
+            conn,
+            chapters,
+            lengths,
+            {},
+            group_key=group_key,
+            review_id=group_key,
+            label=label,
+            finished_at=finished_at,
+            notes=notes,
+            scores=scores,
+            path_label=source,
+        ))
+
+    if not results:
+        return [{"path": source, "status": "ok", "id": "", "reviewer_label": default_label,
+                 "added": 0, "updated": 0, "unanchored": 0, "skipped": 0}]
+    return results
+
+
+def import_package(conn, project_path: str, path: str, chapters: dict,
+                   raw_lengths: dict[str, int] | None = None):
+    raw = load_package(path, allow_feedback=True)
+    if is_feedback_package(raw):
+        return import_feedback_payload(conn, project_path, raw, chapters, raw_lengths or {}, source=path)
+
     info = peek(raw)
     live_project = _project_id(project_path)
     if info["desktop_id"] and live_project and info["desktop_id"] != live_project:
@@ -160,82 +387,23 @@ def import_package(conn, project_path: str, path: str, chapters: dict) -> dict:
         pkg = raw
     snap = pkg.get("snapshot") or {}
 
-    now = _now_iso()
     key = _copy_key(pkg, path)
-    review_row_id = str(uuid.uuid5(_ID_NS, "review|" + key))
     label = str(pkg.get("reviewer_label") or "").strip()[:LABEL_MAX]
-    scores = json.dumps(clean_scores(pkg.get("scores")), ensure_ascii=False)
-    cur = conn.cursor()
-
-    review_values = {
-        "review_id": review_id_of(pkg),
-        "reviewer_label": label,
-        "finished_at": str(pkg.get("finished_at") or "")[:40],
-        "imported_at": now,
-        "scores": scores,
-        "updated_at": now,
-        "deleted": 0,
-    }
-    exists = cur.execute("SELECT 1 FROM received_reviews WHERE id = ?", (review_row_id,)).fetchone()
-    if exists:
-        cur.execute("UPDATE received_reviews SET review_id=?, reviewer_label=?, finished_at=?, imported_at=?, "
-                    "scores=?, updated_at=?, deleted=?, deleted_at=NULL WHERE id=?",
-                    (*review_values.values(), review_row_id))
-    else:
-        cur.execute("INSERT INTO received_reviews (id, review_id, reviewer_label, finished_at, imported_at, "
-                    "scores, updated_at, deleted) VALUES (?,?,?,?,?,?,?,?)",
-                    (review_row_id, *review_values.values()))
-    log_change(cur, "received_reviews", review_row_id, review_values)
-
-    sent_lengths = {str(c.get("id")): len(c.get("text_md") or "") for c in snap.get("chapters") or []
-                    if isinstance(c, dict)}
-    added = updated = unanchored = skipped = 0
-    for n in clean_notes(pkg.get("notes")):
-        text = chapters.get(n["chapter_id"])
-        if text is None:
-            skipped += 1  # the chapter was deleted since the file was sent
-            continue
-        quote = editor_plain_text(n["anchor_quote"]).strip()
-        near = n["anchor_start"] / max(sent_lengths.get(n["chapter_id"], 0), 1)
-        hit = _find_quote(text, quote, min(near, 1.0)) if quote else None
-        values = {
-            "received_review_id": review_row_id,
-            "chapter_id": n["chapter_id"],
-            "category": n["category"],
-            "body": n["body"],
-            "suggestion": n["suggestion"],
-            "quote_text": quote,
-            "anchor_text": _u16_slice(text, *hit) if hit else "",
-            "anchor_hint": hit[0] if hit else int(near * len(_utf16_units(text))),
-            "anchored": 1 if hit else 0,
-            "reviewer_label": label,
-            "noted_at": n["updated_at"] or n["created_at"],
-            "updated_at": now,
-        }
-        if not hit:
-            unanchored += 1
-        note_id = str(uuid.uuid5(_ID_NS, "note|%s|%s" % (key, n["id"])))
-        row = cur.execute("SELECT * FROM review_notes WHERE id = ?", (note_id,)).fetchone()
-        if row:
-            changed = {k: v for k, v in values.items() if row[k] != v and k != "updated_at"}
-            if row["deleted"]:
-                # the author removed this review earlier and imported it again
-                changed["deleted"] = 0
-            if changed:
-                changed["updated_at"] = now
-                sets = ", ".join("%s = ?" % k for k in changed)
-                cur.execute("UPDATE review_notes SET %s WHERE id = ?" % sets, (*changed.values(), note_id))
-                log_change(cur, "review_notes", note_id, changed)
-                updated += 1
-        else:
-            values.update({"status": "open", "deleted": 0})
-            cols = ", ".join(values)
-            cur.execute("INSERT INTO review_notes (id, %s) VALUES (?, %s)" % (cols, ", ".join("?" * len(values))),
-                        (note_id, *values.values()))
-            log_change(cur, "review_notes", note_id, values)
-            added += 1
-    return {"path": path, "status": "ok", "id": review_row_id, "reviewer_label": label,
-            "added": added, "updated": updated, "unanchored": unanchored, "skipped": skipped}
+    sent_lengths = {str(c.get("id")): len(_utf16_units(c.get("text_md") or ""))
+                    for c in snap.get("chapters") or [] if isinstance(c, dict)}
+    return _upsert_review_group(
+        conn,
+        chapters,
+        raw_lengths or {},
+        sent_lengths,
+        group_key=key,
+        review_id=review_id_of(pkg),
+        label=label,
+        finished_at=str(pkg.get("finished_at") or "")[:40],
+        notes=clean_notes(pkg.get("notes")),
+        scores=clean_scores(pkg.get("scores")),
+        path_label=path,
+    )
 
 
 @router.post("/api/review/import")
@@ -243,13 +411,33 @@ def import_reviews(req: ImportReviewsRequest):
     conn = _connect(req.project_path)
     try:
         chapters = _chapter_texts(req.project_path, conn)
+        raw_lengths = _chapter_raw_lengths(req.project_path, conn)
         results = []
         for path in req.package_paths:
             try:
-                results.append(import_package(conn, req.project_path, path, chapters))
+                res = import_package(conn, req.project_path, path, chapters, raw_lengths)
+                if isinstance(res, list):
+                    results.extend(res)
+                else:
+                    results.append(res)
             except HTTPException as e:
                 results.append({"path": path, "status": "error", "error": "unreadable", "message": e.detail})
             conn.commit()
+        return {"status": "ok", "results": results}
+    finally:
+        conn.close()
+
+
+@router.post("/api/review/import-payload")
+def import_review_payload(req: ImportPayloadRequest):
+    conn = _connect(req.project_path)
+    try:
+        chapters = _chapter_texts(req.project_path, conn)
+        raw_lengths = _chapter_raw_lengths(req.project_path, conn)
+        results = import_feedback_payload(
+            conn, req.project_path, req.payload, chapters, raw_lengths, source=req.source or "platform"
+        )
+        conn.commit()
         return {"status": "ok", "results": results}
     finally:
         conn.close()

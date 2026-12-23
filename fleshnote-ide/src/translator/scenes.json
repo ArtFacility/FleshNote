@@ -1,0 +1,568 @@
+[
+  {
+    "name": "picker-first-run",
+    "title": "Projects: Sealed Pentimento notice",
+    "steps": []
+  },
+  {
+    "name": "picker",
+    "title": "Projects",
+    "steps": [
+      {
+        "click": "keep it on"
+      }
+    ]
+  },
+  {
+    "name": "picker-settings",
+    "title": "Settings",
+    "steps": [
+      {
+        "click": "settings"
+      }
+    ]
+  },
+  {
+    "name": "picker-settings-personal",
+    "title": "Settings: Personal details",
+    "steps": [
+      {
+        "click": "personal details"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "picker-about",
+    "title": "About",
+    "steps": [
+      {
+        "click": "about"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "picker-create-new",
+    "title": "Create new",
+    "steps": [
+      {
+        "click": "create new"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "picker-from-phone",
+    "title": "From phone",
+    "steps": [
+      {
+        "click": "from phone"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "picker-reviewer-mode",
+    "title": "Reviewer mode",
+    "steps": [
+      {
+        "click": "reviewer mode"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "picker-returned-reviews",
+    "title": "Returned reviews",
+    "steps": [
+      {
+        "click": "returned reviews"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "picker-pentimento-replay",
+    "title": "Pentimento replay",
+    "steps": [
+      {
+        "click": "pentimento replay"
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      },
+      {
+        "click": "projects"
+      }
+    ]
+  },
+  {
+    "name": "editor",
+    "title": "Editor",
+    "steps": [
+      {
+        "click": "tutorial",
+        "wait": 5000
+      }
+    ]
+  },
+  {
+    "name": "editor-janitor",
+    "title": "Editor: Janitor panel",
+    "steps": [
+      {
+        "clickKey": "janitor.toggleTitle"
+      }
+    ],
+    "after": [
+      {
+        "clickKey": "janitor.toggleTitle"
+      }
+    ]
+  },
+  {
+    "name": "editor-history",
+    "title": "Editor: History panel",
+    "steps": [
+      {
+        "clickKey": "history.toggleTitle"
+      }
+    ],
+    "after": [
+      {
+        "clickKey": "history.toggleTitle"
+      }
+    ]
+  },
+  {
+    "name": "planner",
+    "title": "Planner",
+    "steps": [
+      {
+        "click": "planner",
+        "wait": 2500
+      }
+    ],
+    "after": [
+      {
+        "click": "back to writing"
+      }
+    ]
+  },
+  {
+    "name": "stats",
+    "title": "Stats: Analytics & Habits",
+    "steps": [
+      {
+        "click": "stats & analytics",
+        "wait": 3000
+      }
+    ]
+  },
+  {
+    "name": "stats-process",
+    "title": "Stats: Process",
+    "steps": [
+      {
+        "click": "process",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "stats-entity-auditor",
+    "title": "Stats: Entity Auditor",
+    "steps": [
+      {
+        "click": "entity auditor",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "stats-story-health",
+    "title": "Stats: Story Health",
+    "steps": [
+      {
+        "click": "story health",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "stats-sensory-analysis",
+    "title": "Stats: Sensory Analysis",
+    "steps": [
+      {
+        "click": "ᛉsensory analysis",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "stats-achievements",
+    "title": "Stats: Achievements",
+    "steps": [
+      {
+        "click": "achievements",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "world",
+    "title": "World: Character Timeline",
+    "steps": [
+      {
+        "click": "world & history",
+        "wait": 3000
+      }
+    ]
+  },
+  {
+    "name": "world-calendar",
+    "title": "World: Calendar",
+    "steps": [
+      {
+        "click": "world calendar",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "world-sketchboards",
+    "title": "World: Sketchboards",
+    "steps": [
+      {
+        "click": "sketchboards",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "entities",
+    "title": "Entities: Characters",
+    "steps": [
+      {
+        "click": "entity manager",
+        "wait": 3000
+      }
+    ]
+  },
+  {
+    "name": "entity-character",
+    "title": "Entities: a character",
+    "steps": [
+      {
+        "clickLeaf": "Han",
+        "wait": 2500
+      }
+    ]
+  },
+  {
+    "name": "entities-groups",
+    "title": "Entities: Groups",
+    "steps": [
+      {
+        "click": "groups",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "entities-locations",
+    "title": "Entities: Locations",
+    "steps": [
+      {
+        "click": "locations",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "entities-lore-items",
+    "title": "Entities: Lore & Items",
+    "steps": [
+      {
+        "click": "lore & items",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "entities-twists",
+    "title": "Entities: Twists",
+    "steps": [
+      {
+        "click": "twists",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "entities-notes",
+    "title": "Entities: Notes",
+    "steps": [
+      {
+        "click": "notes",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "entities-todos",
+    "title": "Entities: TODOs",
+    "steps": [
+      {
+        "click": "todos",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "options-menu",
+    "title": "Options menu",
+    "steps": [
+      {
+        "click": "back to writing",
+        "wait": 2500
+      },
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      }
+    ],
+    "after": [
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      }
+    ]
+  },
+  {
+    "name": "export",
+    "title": "Export",
+    "steps": [
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      },
+      {
+        "clickKey": "ide.export",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "export-manuscript",
+    "title": "Export: Story manuscript",
+    "steps": [
+      {
+        "click": "story manuscript",
+        "wait": 2500
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      }
+    ]
+  },
+  {
+    "name": "import",
+    "title": "Import",
+    "steps": [
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      },
+      {
+        "clickKey": "ide.import",
+        "wait": 2000
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      }
+    ]
+  },
+  {
+    "name": "send-review",
+    "title": "Send for review",
+    "steps": [
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      },
+      {
+        "clickKey": "ide.sendForReview",
+        "wait": 2000
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      }
+    ]
+  },
+  {
+    "name": "sync",
+    "title": "Sync",
+    "steps": [
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      },
+      {
+        "clickKey": "ide.sync",
+        "wait": 2000
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      }
+    ]
+  },
+  {
+    "name": "project-settings",
+    "title": "Project settings",
+    "steps": [
+      {
+        "clickKey": "ide.optionsMenu",
+        "wait": 800
+      },
+      {
+        "clickKey": "ide.settings",
+        "wait": 2000
+      }
+    ]
+  },
+  {
+    "name": "project-settings-worldbuilding",
+    "title": "Project settings: Worldbuilding",
+    "steps": [
+      {
+        "click": "worldbuilding",
+        "wait": 1500
+      }
+    ]
+  },
+  {
+    "name": "project-settings-advanced",
+    "title": "Project settings: Advanced",
+    "steps": [
+      {
+        "click": "advanced",
+        "wait": 1500
+      }
+    ]
+  },
+  {
+    "name": "project-settings-nlp-analysis",
+    "title": "Project settings: NLP & Analysis",
+    "steps": [
+      {
+        "click": "nlp & analysis",
+        "wait": 1500
+      }
+    ]
+  },
+  {
+    "name": "project-settings-the-janitor",
+    "title": "Project settings: The Janitor",
+    "steps": [
+      {
+        "click": "the janitor",
+        "wait": 1500
+      }
+    ]
+  },
+  {
+    "name": "project-settings-hotkeys",
+    "title": "Project settings: Hotkeys",
+    "steps": [
+      {
+        "click": "hotkeys",
+        "wait": 1500
+      }
+    ],
+    "after": [
+      {
+        "close": true
+      }
+    ]
+  },
+  {
+    "name": "write-text",
+    "title": "(recording) typing",
+    "recordOnly": true,
+    "steps": [
+      {
+        "js": "const ed=document.querySelector('[contenteditable=true]'); ed.focus(); document.execCommand('insertText', false, ' Hello there.')",
+        "wait": 5000
+      }
+    ]
+  },
+  {
+    "name": "write-chapter",
+    "title": "(recording) new chapter",
+    "recordOnly": true,
+    "steps": [
+      {
+        "click": "new chapter",
+        "wait": 3500
+      },
+      {
+        "js": "const ed=document.querySelector('[contenteditable=true]'); ed.focus(); document.execCommand('insertText', false, 'A new start.')",
+        "wait": 5000
+      }
+    ]
+  }
+]

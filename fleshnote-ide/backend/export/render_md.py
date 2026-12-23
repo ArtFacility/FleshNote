@@ -2,6 +2,8 @@ import datetime
 import json
 import re
 
+from export.render_ao3 import _valid_proof_url
+
 _SPECIAL = re.compile(r"([\\`*_\[\]<>])")
 _MARKS = (("code", "`", "`"), ("s", "~~", "~~"), ("b", "**", "**"), ("i", "*", "*"))
 
@@ -48,7 +50,7 @@ def _block_start(text: str) -> str:
     return re.sub(r"^(\s*)([#>+-]|\d+\.)(\s)", r"\1\\\2\3", text)
 
 
-def render(project_title, author_name, chapters, content_mode) -> str:
+def render(project_title, author_name, chapters, content_mode, proof_url=None) -> str:
     full = content_mode == "full"
     out = ["---", "title: %s" % json.dumps(project_title, ensure_ascii=False),
            "author: %s" % json.dumps(author_name or "", ensure_ascii=False),
@@ -83,4 +85,14 @@ def render(project_title, author_name, chapters, content_mode) -> str:
         out += ["---", ""]
         for i, note in enumerate(notes, 1):
             out.append("[^%d]: %s" % (i, _escape(note)))
+    safe_proof = _valid_proof_url(proof_url)
+    if safe_proof:
+        if not notes:
+            out += ["---", ""]
+        else:
+            out.append("")
+        out.append(
+            "*Written in FleshNote \u00b7 [View Pentimento writing replay & proof](%s)*"
+            % safe_proof.replace(")", "%29")
+        )
     return "\n".join(out).rstrip() + "\n"

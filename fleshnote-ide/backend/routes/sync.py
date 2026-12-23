@@ -23,6 +23,7 @@ import shutil
 import sqlite3
 import hashlib
 import unicodedata
+from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Dict
@@ -153,6 +154,109 @@ def _import_pulse_scores(cl, cr) -> int:
                    f"VALUES ({', '.join('?' * len(_PULSE_COLS))})", clean)
         added += cl.rowcount
     return added
+
+
+_STAT_LOG_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+_STAT_LOG_COUNTS = ("new_words", "deleted_words", "new_entities", "deleted_entities", "new_twists")
+_STAT_LOG_COUNT_MAX = 100_000_000
+
+
+def _parse_utc_ts(raw) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 40:
+        return None
+    norm = s.replace(" ", "T")
+    if norm.endswith("Z") or norm.endswith("z"):
+        norm = norm[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(norm)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _has_text_stat_log_ids(cursor) -> bool:
+    try:
+        for col in cursor.execute("PRAGMA table_info(stat_logs)").fetchall():
+            if col[1] == "id":
+                return str(col[2] or "").strip().upper() == "TEXT"
+    except sqlite3.Error:
+        return False
+    return False
+
+
+def _clean_stat_log_row(r):
+    try:
+        rid = r["id"]
+        ts = r["timestamp"]
+        ctx = r["event_context"]
+        if not isinstance(rid, str) or not _STAT_LOG_UUID_RE.match(rid):
+            return None
+        ts_dt = _parse_utc_ts(ts)
+        if ts_dt is None:
+            return None
+        if ctx is not None and (not isinstance(ctx, str) or len(ctx) > 200):
+            return None
+        counts = []
+        for col in _STAT_LOG_COUNTS:
+            raw_val = r[col]
+            val = 0 if raw_val is None else raw_val
+            if isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= _STAT_LOG_COUNT_MAX:
+                return None
+            counts.append(val)
+        return (rid.lower(), ts.strip(), ts_dt, *counts, ctx)
+    except (TypeError, KeyError, IndexError):
+        return None
+
+
+def _import_stat_logs(cl, cr) -> int:
+    """Merge the remote side's writing log (`stat_logs`) into local by UUID.
+    Skips pre-UUID schemas (INTEGER id), validates untrusted remote values,
+    adds missing rows, and keeps the later UTC timestamp when both sides hold
+    the same row (since a row can grow for up to 60s on its origin device)."""
+    if not _has_text_stat_log_ids(cl) or not _has_text_stat_log_ids(cr):
+        return 0
+    local_ts = {
+        str(r[0]).lower(): r[1]
+        for r in cl.execute("SELECT id, timestamp FROM stat_logs").fetchall()
+        if r[0] is not None
+    }
+    try:
+        remote_rows = cr.execute(
+            "SELECT id, timestamp, new_words, deleted_words, new_entities, "
+            "deleted_entities, new_twists, event_context FROM stat_logs"
+        ).fetchall()
+    except sqlite3.Error:
+        return 0
+    written = 0
+    for r in remote_rows:
+        cleaned = _clean_stat_log_row(r)
+        if cleaned is None:
+            continue
+        rid, ts_str, ts_dt, nw, dw, ne, de, nt, ctx = cleaned
+        if rid not in local_ts:
+            cl.execute(
+                "INSERT OR IGNORE INTO stat_logs "
+                "(id, timestamp, new_words, deleted_words, new_entities, deleted_entities, new_twists, event_context) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (rid, ts_str, nw, dw, ne, de, nt, ctx),
+            )
+            written += cl.rowcount
+        else:
+            here_dt = _parse_utc_ts(local_ts[rid])
+            if here_dt is not None and ts_dt <= here_dt:
+                continue
+            cl.execute(
+                "UPDATE stat_logs SET timestamp=?, new_words=?, deleted_words=?, new_entities=?, "
+                "deleted_entities=?, new_twists=?, event_context=? WHERE id=?",
+                (ts_str, nw, dw, ne, de, nt, ctx, rid),
+            )
+            written += cl.rowcount
+    return written
 
 
 def _schema_allowlist(conn) -> Dict[str, set]:
@@ -675,6 +779,8 @@ def sync_apply(req: SyncApplyRequest):
         receipts_to_anchor = []
         # 1.7 Story Pulse measurements (not change-logged, see _import_pulse_scores)
         _import_pulse_scores(cl, cr)
+        # 1.8 Writing log rows (stat_logs, UUID-keyed, see _import_stat_logs)
+        _import_stat_logs(cl, cr)
 
         # 2. Prose plan (same open cursors — no nested endpoint call)
         takes, conflicts = _compute_prose_plan(cl, cr, req.local_path, req.remote_path)

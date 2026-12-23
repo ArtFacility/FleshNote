@@ -114,6 +114,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   const [paras, setParas] = useState([])
   const [proseParas, setProseParas] = useState([])
   const [summary, setSummary] = useState(null)
+  const [receipts, setReceipts] = useState([])
+  const [showSeals, setShowSeals] = useState(false)
+  const [copiedSeal, setCopiedSeal] = useState('')
   const [hover, setHover] = useState(null)
   const [loading, setLoading] = useState(false)
 
@@ -998,6 +1001,9 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
   useEffect(() => {
     if (!projectPath) return
     window.api.pentimentoSummary({ project_path: projectPath }).then(setSummary).catch(() => setSummary(null))
+    window.api.pentimentoReceipts?.({ project_path: projectPath })
+      .then((res) => setReceipts(Array.isArray(res?.receipts) ? res.receipts : []))
+      .catch(() => setReceipts([]))
   }, [projectPath])
 
   useEffect(() => {
@@ -1424,9 +1430,67 @@ export default function PentimentoTab({ projectPath, chapters, projectConfig, ac
               )}
               {S.chain_head_hash && (
                 <div style={{ marginTop: 12, fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>
-                  {t('pentimento.receipt', 'receipt')}: {S.chain_head_hash.slice(0, 12)}…
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+                    <span>{t('pentimento.receipt', 'receipt')} (SHA-256)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(S.chain_head_hash)
+                        setCopiedSeal('__head__')
+                        setTimeout(() => setCopiedSeal((c) => (c === '__head__' ? '' : c)), 1600)
+                      }}
+                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--accent-amber)' }}
+                    >
+                      {copiedSeal === '__head__' ? t('pentimento.copied', 'Copied') : t('pentimento.copySeal', 'Copy SHA-256')}
+                    </button>
+                  </div>
+                  <div style={{ userSelect: 'all', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                    {S.chain_head_hash}
+                  </div>
                 </div>
               )}
+              {receipts.length > 0 && (() => {
+                const scoped = chapterId
+                  ? receipts.filter((r) => String(r.chapter_id) === String(chapterId))
+                  : receipts
+                const list = scoped.length > 0 ? scoped : receipts
+                return (
+                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowSeals((v) => !v)}
+                        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--accent-amber)' }}
+                      >
+                        {showSeals ? '▾' : '▸'} {t('pentimento.tsaSealsTitle', 'TSA Seals (SHA-256)')} ({list.length})
+                      </button>
+                      <a
+                        href="https://fleshnote.org"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-tertiary)', textDecoration: 'underline' }}
+                      >
+                        fleshnote.org
+                      </a>
+                    </div>
+                    {showSeals && (
+                      <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 200, overflowY: 'auto' }}>
+                        {list.map((r) => (
+                          <div key={r.id || r.anchored_hash} style={{ padding: '5px 7px', background: 'var(--bg-deep)', border: '1px solid var(--border-subtle)', borderRadius: 3 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-tertiary)' }}>
+                              <span>{r.status || 'pending'}</span>
+                              <span>{fmtDate(r.server_time || r.client_time)}</span>
+                            </div>
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--text-primary)', wordBreak: 'break-all', userSelect: 'all', marginTop: 2 }}>
+                              {r.anchored_hash}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
               {Object.keys(S.devices || {}).length > 1 && (
                 <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 5 }}>
                   <SectionLabel>{t('pentimento.byDevice', 'By device')}</SectionLabel>
@@ -1613,8 +1677,8 @@ function ShowcaseModal({ onClose, projectName, chapterTitle, paras, summary }) {
             )}
           </div>
           {summary.chain_head_hash && (
-            <div style={{ position: 'absolute', bottom: 20, right: 44, fontFamily: 'var(--font-mono)', fontSize: 10, color: '#3fa093' }}>
-              sealed · {summary.chain_head_hash.slice(0, 16)}
+            <div style={{ position: 'absolute', bottom: 20, right: 44, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: '#3fa093' }}>
+              sealed · {summary.chain_head_hash}
             </div>
           )}
         </div>

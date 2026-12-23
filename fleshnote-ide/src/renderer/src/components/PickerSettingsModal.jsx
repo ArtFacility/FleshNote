@@ -5,6 +5,7 @@ import {
   getTsaUrl, setTsaUrl, applyToProject, DEFAULT_TSA_URL
 } from '../utils/pentimentoVerification'
 import { getPersonalDefaults, setPersonalDefaults } from '../utils/personalDefaults'
+import { maybeOpenPlatformAction } from '../utils/platformErrors'
 
 const DYSLEXIA_KEY = 'fn_dyslexia_mode'
 
@@ -83,6 +84,7 @@ export default function PickerSettingsModal({ projects = [], onClose }) {
           })
         }
       } else if (res?.status && res.status !== 'cancelled') {
+        maybeOpenPlatformAction(res, platformStatus?.base_url)
         setAuthError(
           res.message ||
             (res.status === 'timeout'

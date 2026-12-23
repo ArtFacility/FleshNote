@@ -1855,6 +1855,71 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
       font-family: var(--font-mono);
       color: var(--text-tertiary);
     }
+    .seals-box {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .seals-summary {
+      cursor: pointer;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--accent-amber);
+      letter-spacing: 0.04em;
+      list-style: none;
+    }
+    .seals-summary::-webkit-details-marker { display: none; }
+    .seals-head-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 6px 0;
+      font-family: var(--font-mono);
+      font-size: 9px;
+    }
+    .seals-head-row a { color: var(--text-tertiary); text-decoration: underline; }
+    .seals-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .seal-item {
+      padding: 6px 8px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border-subtle);
+      border-radius: 3px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .seal-meta {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      color: var(--text-tertiary);
+    }
+    .seal-hash {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      line-height: 1.35;
+      color: var(--text-primary);
+      word-break: break-all;
+      user-select: all;
+    }
+    .seal-copy-btn {
+      align-self: flex-end;
+      background: none;
+      border: 1px solid var(--border-subtle);
+      border-radius: 3px;
+      padding: 1px 6px;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      color: var(--accent-amber);
+      cursor: pointer;
+    }
     .error-box {
       padding: 24px;
       margin: 24px;
@@ -2513,6 +2578,46 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
         ? '<div class="meta-note" style="color:#f08a80;line-height:1.4;">' + escHtml(this._verification.issues[0]) + '</div>'
         : '';
 
+      const chSeals = (() => {
+        if (!activeCh) return [];
+        const sessMap = {};
+        (activeCh.sessions || []).forEach((s, idx) => { if (s && s.id) sessMap[s.id] = idx + 1; });
+        const recs = activeCh.proof && Array.isArray(activeCh.proof.receipts) ? activeCh.proof.receipts : [];
+        if (recs.length > 0) {
+          return recs.filter(r => r && r.hash).map((r, i) => ({
+            label: sessMap[r.s] ? ('#' + sessMap[r.s]) : (r.s || ('#' + (i + 1))),
+            hash: String(r.hash),
+            status: r.status || 'pending',
+            time: r.server_time || r.client_time || '',
+          }));
+        }
+        return (activeCh.sessions || []).map((s, idx) => ({ s, idx })).filter(x => x.s && x.s.h).map(x => ({
+          label: '#' + (x.idx + 1),
+          hash: String(x.s.h),
+          status: 'local',
+          time: x.s.t1 || x.s.t0 || '',
+        }));
+      })();
+
+      const sealsHtml = chSeals.length
+        ? '<details class="seals-box">' +
+            '<summary class="seals-summary">TSA Seals (SHA-256) · ' + chSeals.length + '</summary>' +
+            '<div class="seals-head-row">' +
+              '<span class="meta-note">Verify at fleshnote.org</span>' +
+              '<button type="button" class="seal-copy-btn" data-act="copy-all-seals">Copy all</button>' +
+            '</div>' +
+            '<div class="seals-list">' +
+              chSeals.map((seal, idx) => (
+                '<div class="seal-item">' +
+                  '<div class="seal-meta"><span>' + escHtml(seal.label + ' · ' + seal.status) + '</span><span>' + escHtml(seal.time ? fmtDate(seal.time) : '') + '</span></div>' +
+                  '<div class="seal-hash">' + escHtml(seal.hash) + '</div>' +
+                  '<button type="button" class="seal-copy-btn" data-seal-idx="' + idx + '">Copy SHA-256</button>' +
+                '</div>'
+              )).join('') +
+            '</div>' +
+          '</details>'
+        : '';
+
       this.shadowRoot.innerHTML = (
         '<style>' + SHADOW_CSS + '</style>' +
         '<div class="root">' +
@@ -2573,6 +2678,7 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
               '</div>' +
               (p.created_at ? '<div class="meta-note">exported: ' + escHtml(fmtDate(p.created_at)) + '</div>' : '') +
               verifyErrorHtml +
+              sealsHtml +
               '<button type="button" class="btn btn-secondary" data-act="download">Download .flptm</button>' +
             '</div>' +
           '</div>' +
@@ -2592,6 +2698,29 @@ __FONT_FACES__  *, *::before, *::after { box-sizing: border-box; }
         const rect = ev.currentTarget.getBoundingClientRect();
         const pct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
         this._scrubTo(pct);
+      });
+      const copyAllBtn = this.shadowRoot.querySelector('[data-act="copy-all-seals"]');
+      if (copyAllBtn) {
+        copyAllBtn.addEventListener('click', () => {
+          const allText = chSeals.map(s => s.label + ' ' + s.hash).join('\n');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(allText).then(() => {
+              copyAllBtn.textContent = 'Copied';
+              setTimeout(() => { copyAllBtn.textContent = 'Copy all'; }, 1600);
+            }).catch(() => {});
+          }
+        });
+      }
+      this.shadowRoot.querySelectorAll('[data-seal-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.getAttribute('data-seal-idx'), 10);
+          const seal = chSeals[idx];
+          if (!seal || !navigator.clipboard || !navigator.clipboard.writeText) return;
+          navigator.clipboard.writeText(seal.hash).then(() => {
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = 'Copy SHA-256'; }, 1600);
+          }).catch(() => {});
+        });
       });
       this.shadowRoot.querySelector('[data-act="download"]').addEventListener('click', () => {
         if (!this._rawBytes) return;

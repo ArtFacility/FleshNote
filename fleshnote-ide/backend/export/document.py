@@ -117,9 +117,13 @@ def _list(el, out, depth):
             continue
         number += 1
         runs, nested = [], []
-        if li.text and li.text.strip():
-            runs.append(Run(li.text.strip()))
-        for child in li:
+        children = list(li)
+        first_is_block = bool(children) and _tag(children[0]) in ("p", "ul", "ol")
+        if li.text and (li.text.strip() or not first_is_block):
+            lead = li.text.lstrip() if not runs else li.text
+            if lead:
+                _text_run(lead if children else lead.rstrip(), frozenset(), None, None, runs)
+        for idx, child in enumerate(children):
             tag = _tag(child)
             if tag in ("ul", "ol"):
                 nested.append(child)
@@ -129,10 +133,18 @@ def _list(el, out, depth):
                 _inline(child, frozenset(), None, None, runs)
             else:
                 holder = []
-                _inline(child, frozenset(), None, None, holder)
+                _inline_child(child, frozenset(), None, None, holder)
                 runs.extend(holder)
-            if child.tail and child.tail.strip():
-                runs.append(Run(child.tail.strip()))
+            if child.tail:
+                next_is_block = idx + 1 < len(children) and _tag(children[idx + 1]) in ("p", "ul", "ol")
+                tail = child.tail
+                if tag in ("p", "ul", "ol") or next_is_block:
+                    if not tail.strip():
+                        continue
+                elif idx + 1 == len(children):
+                    tail = tail.rstrip()
+                if tail:
+                    _text_run(tail, frozenset(), None, None, runs)
         if _has_content(runs):
             out.append(Block("li", runs, level=depth, ordered=ordered, number=number))
         for sub in nested:

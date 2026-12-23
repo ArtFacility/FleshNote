@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 import os
 
-from export import render_ao3
+from export import render_ao3, render_royalroad
 from export.pipeline import ExportPipeline
 
 router = APIRouter()
@@ -10,7 +10,7 @@ router = APIRouter()
 class ExportRequest(BaseModel):
     project_path: str
     content_mode: str  # 'prose', 'notes', 'full'
-    format: str        # 'txt', 'md', 'html', 'ao3', 'docx', 'pdf', 'epub'
+    format: str        # 'txt', 'md', 'html', 'ao3', 'royalroad', 'docx', 'pdf', 'epub'
     book_ready: bool = False
     trim: str = "standard"
     font_size: float | None = None
@@ -88,7 +88,7 @@ def export_preview(request: ExportRequest):
 
     try:
         pipeline = ExportPipeline(request.project_path)
-        if request.format == "ao3":
+        if request.format in ("ao3", "royalroad"):
             chapters, _ = pipeline.chapters(
                 request.content_mode,
                 request.chapter_ids,
@@ -105,7 +105,8 @@ def export_preview(request: ExportRequest):
                 proof_url=request.proof_url,
             )
             title = chapters[0].title if len(chapters) == 1 else ""
-            html_preview = render_ao3.preview_document(raw_text, chapter_title=title, lang=pipeline.lang)
+            renderer = render_royalroad if request.format == "royalroad" else render_ao3
+            html_preview = renderer.preview_document(raw_text, chapter_title=title, lang=pipeline.lang)
             return {
                 "status": "success",
                 "html": html_preview,

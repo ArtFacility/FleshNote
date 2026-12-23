@@ -13,6 +13,7 @@ import review_crypto as rc
 router = APIRouter()
 
 FORMAT = "fleshnote-review/1"
+FEEDBACK_FORMAT = "fleshnote-feedback/1"
 ENTITY_MARKER_RE = re.compile(
     r"\{\{(?:char|loc|item|lore|group|quicknote|annotation):([^:|}]+)(?::[^|}]*)?\|([^}]+)\}\}"
 )
@@ -33,6 +34,7 @@ PUBLIC_FIELDS = {
 NOTE_CATEGORIES = {"typo", "rewrite", "remove", "praise", "question", "comment"}
 NOTE_QUOTE_MAX = 600
 NOTE_BODY_MAX = 4000
+SCORE_TEXT_MAX = 2000
 LABEL_MAX = 120
 MESSAGE_MAX = 2000
 SCORE_KEYS = ("pacing", "prose", "dialogue", "characters", "plot", "engagement", "overall")
@@ -338,12 +340,36 @@ def write_package(path: str, plain: dict, key=None):
     _write_json(path, rc.seal(header, inner, key))
 
 
+def is_feedback_package(raw) -> bool:
+    """True when `raw` is a platform JSON feedback export (`fleshnote-feedback/1`)."""
+    return isinstance(raw, dict) and raw.get("format") == FEEDBACK_FORMAT
+
+
 def peek(raw: dict) -> dict:
     """What can be read from a review file without its key."""
+    if is_feedback_package(raw):
+        ver = raw.get("version")
+        label = _text(raw.get("reviewer_label"), LABEL_MAX) or (
+            f"Online review (v{ver})" if ver else "Online review"
+        )
+        return {
+            "sealed": False,
+            "source": "platform",
+            "format": FEEDBACK_FORMAT,
+            "version": ver,
+            "title": str(raw.get("title") or ""),
+            "desktop_id": str(raw.get("desktop_id") or ""),
+            "author_label": "",
+            "reviewer_label": label,
+            "notes": len(raw.get("notes") or []),
+            "finished_at": str(raw.get("published_at") or raw.get("exported_at") or ""),
+            "expires_at": "",
+        }
     snap = raw.get("snapshot") or {}
     sealed = rc.is_sealed(raw)
     return {
         "sealed": sealed,
+        "source": "file",
         "title": raw.get("title") if sealed else (snap.get("project") or {}).get("title") or "",
         "desktop_id": raw.get("desktop_id") if sealed else (snap.get("project") or {}).get("desktop_id") or "",
         "author_label": raw.get("author_label") or "",
@@ -354,7 +380,7 @@ def peek(raw: dict) -> dict:
     }
 
 
-def load_package(path: str) -> dict:
+def load_package(path: str, allow_feedback: bool = False) -> dict:
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Review file not found")
     if os.path.getsize(path) > PACKAGE_MAX_BYTES:
@@ -364,7 +390,8 @@ def load_package(path: str) -> dict:
             data = json.load(f)
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Not a FleshNote review file")
-    if not isinstance(data, dict) or data.get("format") not in (FORMAT, rc.SEALED_FORMAT):
+    allowed = (FORMAT, rc.SEALED_FORMAT, FEEDBACK_FORMAT) if allow_feedback else (FORMAT, rc.SEALED_FORMAT)
+    if not isinstance(data, dict) or data.get("format") not in allowed:
         raise HTTPException(status_code=400, detail="Not a FleshNote review file")
     return data
 
@@ -394,7 +421,7 @@ def clean_notes(notes) -> list[dict]:
             "anchor_end": max(0, end),
             "anchor_quote": str(n.get("anchor_quote") or "")[:NOTE_QUOTE_MAX],
             "created_at": _text(n.get("created_at"), 40),
-            "updated_at": _text(n.get("updated_at"), 40),
+            "updated_at": _text(n.get("updated_at") or n.get("edited_at"), 40),
         })
     return out
 
@@ -412,6 +439,9 @@ def clean_scores(scores) -> list[dict]:
                 v = 0
             if 1 <= v <= 5:
                 row[key] = v
+        note_text = _text(s.get("text"), SCORE_TEXT_MAX)
+        if note_text:
+            row["text"] = note_text
         if len(row) > 1:
             out.append(row)
     return out
@@ -563,7 +593,7 @@ def export_review(req: ExportReviewRequest):
 
 @router.post("/api/review/open")
 def open_review(req: OpenReviewRequest):
-    raw = load_package(req.path)
+    raw = load_package(req.path, allow_feedback=True)
     return {"status": "ok", "path": req.path, "peek": peek(raw)}
 
 

@@ -200,6 +200,7 @@ const api = {
   // ── Calendar ─────────────────────────────────────────
   getCalendarConfig: (projectPath) => ipcRenderer.invoke('api:getCalendarConfig', projectPath),
   updateCalendarConfig: (payload) => ipcRenderer.invoke('api:updateCalendarConfig', payload),
+  renameCalendarMonths: (payload) => ipcRenderer.invoke('api:renameCalendarMonths', payload),
   calculateAge: (payload) => ipcRenderer.invoke('api:calculateAge', payload),
 
   // ── History Timeline ────────────────────────────────
@@ -329,6 +330,9 @@ const api = {
   platformDeleteProof: (proofId) => ipcRenderer.invoke('platform:deleteProof', proofId),
   platformPublishFlptm: (payload) => ipcRenderer.invoke('platform:publishFlptm', payload),
   platformPublishChapters: (payload) => ipcRenderer.invoke('platform:publishChapters', payload),
+  platformListReviewProjects: () => ipcRenderer.invoke('platform:listReviewProjects'),
+  platformSendReview: (payload) => ipcRenderer.invoke('platform:sendReview', payload),
+  platformPullFeedback: (payload) => ipcRenderer.invoke('platform:pullFeedback', payload),
   platformOpenUrl: (url) => ipcRenderer.invoke('platform:openUrl', url),
 
   // ── Window Controls ────────────────────────────────

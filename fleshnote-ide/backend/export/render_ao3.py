@@ -94,6 +94,8 @@ def blocks_ao3(blocks, note_ref, full: bool) -> str:
         elif b.kind == "li":
             tag = "ol" if b.ordered else "ul"
             close_lists(b.level)
+            if len(list_stack) == b.level + 1 and list_stack[-1] != tag:
+                out.append("</%s>" % list_stack.pop())
             while len(list_stack) < b.level + 1:
                 list_stack.append(tag)
                 out.append("<%s>" % tag)

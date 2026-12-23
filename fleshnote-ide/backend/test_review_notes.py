@@ -15,10 +15,12 @@ if backend_dir not in sys.path:
 from fastapi import HTTPException
 
 import db_setup
+from main import ExportFlnoteRequest, export_flnote
 from routes.review_export import (
     DiscardReviewRequest,
     ExportReviewRequest,
     FinishReviewRequest,
+    OpenReviewRequest,
     ReviewScope,
     SaveReviewRequest,
     StartReviewRequest,
@@ -28,17 +30,20 @@ from routes.review_export import (
     finish_review,
     list_reviews,
     load_package,
+    open_review,
     save_package,
     save_review,
     start_review,
 )
 from routes.review_notes import (
+    ImportPayloadRequest,
     ImportReviewsRequest,
     NoteStatusRequest,
     ProjectRequest,
     ReceivedReviewRequest,
     delete_received_review,
     editor_plain_text,
+    import_review_payload,
     import_reviews,
     list_review_notes,
     set_note_status,
@@ -269,6 +274,170 @@ class TestSyncTables(unittest.TestCase):
         _ensure_newer_tables(conn.cursor())
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"received_reviews", "review_notes"} <= names)
+
+
+class TestPlatformFeedbackImportAndFlnoteOverwrite(ReviewFlowBase):
+    def _feedback_payload(self, *, notes=None, scores=None, reviewers=None, desktop_id="desktop-id-1"):
+        return {
+            "format": "fleshnote-feedback/1",
+            "project_id": "plat-proj-1",
+            "title": "Review Test",
+            "desktop_id": desktop_id,
+            "version": 2,
+            "published_at": "2026-12-23T07:00:00Z",
+            "exported_at": "2026-12-23T07:05:00Z",
+            "reviewers": reviewers,
+            "notes": notes or [],
+            "scores": scores or [],
+            "history": [],
+        }
+
+    def test_open_accepts_feedback_json_but_start_refuses(self):
+        fb_path = os.path.join(self.tmp, "book-v2-feedback.json")
+        payload = self._feedback_payload(notes=[{
+            "id": "plat-n1",
+            "chapter_id": "ch-1",
+            "category": "comment",
+            "body": "Great pacing",
+            "anchor_start": 0,
+            "anchor_end": 5,
+            "anchor_quote": "Hello",
+            "edited_at": "2026-12-23T06:50:00Z",
+            "created_at": "2026-12-23T06:40:00Z",
+        }])
+        with open(fb_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+
+        opened = open_review(OpenReviewRequest(path=fb_path))
+        self.assertEqual(opened["peek"]["source"], "platform")
+        self.assertEqual(opened["peek"]["format"], "fleshnote-feedback/1")
+        self.assertEqual(opened["peek"]["desktop_id"], "desktop-id-1")
+        self.assertEqual(opened["peek"]["notes"], 1)
+
+        with self.assertRaises(HTTPException):
+            start_review(StartReviewRequest(path=fb_path, store_dir=self.store))
+
+    def test_pooled_feedback_anchors_near_duplicate_and_preserves_score_text(self):
+        self.write_chapter("The wind howled.\n\nMiddle paragraph with details.\n\nThe wind howled.")
+        raw_text = "The wind howled.\n\nMiddle paragraph with details.\n\nThe wind howled."
+        second_offset = raw_text.rindex("The wind howled.")
+
+        fb_path = os.path.join(self.tmp, "pooled-feedback.json")
+        payload = self._feedback_payload(
+            notes=[{
+                "id": "p-note-1",
+                "chapter_id": "ch-1",
+                "category": "rewrite",
+                "body": "Echoes earlier line",
+                "suggestion": "The gale roared.",
+                "anchor_start": second_offset,
+                "anchor_end": second_offset + len("The wind howled."),
+                "anchor_quote": "The wind howled.",
+                "edited_at": "2026-12-23T06:55:00Z",
+                "created_at": "2026-12-23T06:40:00Z",
+            }],
+            scores=[{
+                "chapter_id": "ch-1",
+                "pacing": 4,
+                "overall": 5,
+                "text": "Strong ending beat.",
+            }],
+        )
+        with open(fb_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+
+        r = import_reviews(ImportReviewsRequest(project_path=self.project, package_paths=[fb_path]))["results"][0]
+        self.assertEqual((r["status"], r["added"], r["unanchored"]), ("ok", 1, 0))
+        data = self.notes()
+        self.assertEqual(len(data["reviews"]), 1)
+        self.assertEqual(data["reviews"][0]["reviewer_label"], "Online review (v2)")
+        self.assertEqual(data["reviews"][0]["scores"], [{"chapter_id": "ch-1", "pacing": 4, "overall": 5, "text": "Strong ending beat."}])
+        note = data["notes"][0]
+        plain = editor_plain_text(raw_text)
+        self.assertEqual(note["anchor_hint"], plain.rindex("The wind howled."))
+        self.assertEqual(note["noted_at"], "2026-12-23T06:55:00Z")
+
+        # Resolve, then re-import edited note: status stays resolved and note updates in place
+        set_note_status(NoteStatusRequest(project_path=self.project, id=note["id"], status="resolved"))
+        payload["notes"][0]["body"] = "Updated online body"
+        with open(fb_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        r2 = import_reviews(ImportReviewsRequest(project_path=self.project, package_paths=[fb_path]))["results"][0]
+        self.assertEqual((r2["added"], r2["updated"]), (0, 1))
+        self.assertEqual(self.notes()["notes"][0]["status"], "resolved")
+        self.assertEqual(self.notes()["notes"][0]["body"], "Updated online body")
+
+    def test_feedback_wrong_project_rejected(self):
+        fb_path = os.path.join(self.tmp, "other-feedback.json")
+        with open(fb_path, "w", encoding="utf-8") as f:
+            json.dump(self._feedback_payload(desktop_id="different-proj"), f)
+        r = import_reviews(ImportReviewsRequest(project_path=self.project, package_paths=[fb_path]))["results"][0]
+        self.assertEqual((r["status"], r["error"]), ("error", "wrong_project"))
+
+    def test_multi_reviewer_feedback_separated_and_payload_endpoint(self):
+        payload = self._feedback_payload(
+            reviewers=[
+                {"link_id": "lnk-1", "reviewer_label": "Alice"},
+                {"link_id": "lnk-2", "reviewer_label": "Bob"},
+            ],
+            notes=[
+                {
+                    "id": "n-a",
+                    "link_id": "lnk-1",
+                    "chapter_id": "ch-1",
+                    "category": "praise",
+                    "body": "Love Sophia",
+                    "anchor_start": 0,
+                    "anchor_end": 5,
+                    "anchor_quote": "Hello",
+                    "created_at": "2026-12-23T06:00:00Z",
+                },
+                {
+                    "id": "n-b",
+                    "link_id": "lnk-2",
+                    "chapter_id": "ch-1",
+                    "category": "comment",
+                    "body": "Cold opening",
+                    "anchor_start": 30,
+                    "anchor_end": 48,
+                    "anchor_quote": "The night was cold",
+                    "created_at": "2026-12-23T06:10:00Z",
+                },
+            ],
+            scores=[
+                {"link_id": "lnk-1", "chapter_id": "ch-1", "prose": 5, "text": "Crisp."},
+                {"link_id": "lnk-2", "chapter_id": "ch-1", "prose": 3, "text": "Needs polish."},
+            ],
+        )
+        res = import_review_payload(ImportPayloadRequest(project_path=self.project, payload=payload))
+        self.assertEqual(len(res["results"]), 2)
+        data = self.notes()
+        self.assertEqual(len(data["reviews"]), 2)
+        by_name = {r["reviewer_label"]: r for r in data["reviews"]}
+        self.assertEqual(by_name["Alice"]["scores"][0]["prose"], 5)
+        self.assertEqual(by_name["Bob"]["scores"][0]["prose"], 3)
+        self.assertEqual(len(data["notes"]), 2)
+
+        # Deleting Alice leaves Bob untouched
+        delete_received_review(ReceivedReviewRequest(project_path=self.project, id=by_name["Alice"]["id"]))
+        after = self.notes()
+        self.assertEqual([r["reviewer_label"] for r in after["reviews"]], ["Bob"])
+        self.assertEqual([n["body"] for n in after["notes"]], ["Cold opening"])
+
+        # Re-importing same payload restores Alice without duplicating Bob
+        res2 = import_review_payload(ImportPayloadRequest(project_path=self.project, payload=payload))
+        self.assertEqual(len(res2["results"]), 2)
+        self.assertEqual(len(self.notes()["reviews"]), 2)
+        self.assertEqual(len(self.notes()["notes"]), 2)
+
+    def test_export_flnote_overwrites_existing_file(self):
+        dest = os.path.join(self.tmp, "project.flnote")
+        with open(dest, "wb") as f:
+            f.write(b"stale bytes")
+        res = export_flnote(ExportFlnoteRequest(project_path=self.project, dest_path=dest))
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["path"], dest)
+        self.assertGreater(os.path.getsize(dest), 100)
 
 
 if __name__ == "__main__":

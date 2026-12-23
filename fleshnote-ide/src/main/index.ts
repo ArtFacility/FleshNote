@@ -637,6 +637,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('platform:deleteProof', (_event, proofId) => auth.deleteProof(proofId))
   ipcMain.handle('platform:publishFlptm', (_event, payload) => auth.publishFlptm(payload))
   ipcMain.handle('platform:publishChapters', (_event, payload) => auth.publishChapters(payload))
+  ipcMain.handle('platform:listReviewProjects', () => auth.listReviewProjects())
+  ipcMain.handle('platform:sendReview', (_event, payload) => auth.sendReviewToPlatform(payload))
+  ipcMain.handle('platform:pullFeedback', (_event, payload) => auth.pullPlatformFeedback(payload))
   ipcMain.handle('platform:openUrl', async (_event, url) => {
     if (typeof url === 'string' && url.startsWith(auth.baseUrl) && isSafeExternalUrl(url)) {
       try {
@@ -1013,7 +1016,7 @@ app.whenReady().then(async () => {
         const opts = {
           properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
           title: 'Import reviews',
-          filters: [{ name: 'FleshNote Review', extensions: ['flreview'] }]
+          filters: [{ name: 'FleshNote Review / Feedback', extensions: ['flreview', 'json'] }]
         }
         const { canceled, filePaths } = win ? await openDialog(win, opts) : await openDialog(opts)
         if (canceled || !filePaths.length) return { status: 'cancelled' }
@@ -1030,7 +1033,7 @@ app.whenReady().then(async () => {
     const opts = {
       properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
       title: 'Choose review files',
-      filters: [{ name: 'FleshNote Review', extensions: ['flreview'] }]
+      filters: [{ name: 'FleshNote Review / Feedback', extensions: ['flreview', 'json'] }]
     }
     const { canceled, filePaths } = win ? await openDialog(win, opts) : await openDialog(opts)
     if (canceled || !filePaths.length) return { status: 'cancelled' }
@@ -1586,6 +1589,10 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('api:updateCalendarConfig', async (_event, payload) => {
     return await backendPost('/api/project/calendar/update', payload)
+  })
+
+  ipcMain.handle('api:renameCalendarMonths', async (_event, payload) => {
+    return await backendPost('/api/project/calendar/rename-months', payload)
   })
 
   ipcMain.handle('api:calculateAge', async (_event, payload) => {

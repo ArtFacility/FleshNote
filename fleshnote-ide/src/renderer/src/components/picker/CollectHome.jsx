@@ -28,6 +28,7 @@ export default function CollectHome({ projects, workspacePath, onImport }) {
         reviewer: peek.reviewer_label || '',
         notes: peek.notes,
         locked: !!peek.sealed,
+        source: peek.source || 'file',
         projectId: peek.desktop_id || '',
       })
     }
@@ -51,7 +52,7 @@ export default function CollectHome({ projects, workspacePath, onImport }) {
       <div className="picker-main-head">
         <span className="picker-kicker">{t('picker.navCollect', 'Returned reviews')}</span>
         <h2 className="picker-title">{t('picker.collectTitle', 'Bring in a review')}</h2>
-        <p className="picker-sub">{t('picker.collectSub', 'Add the .flreview files your readers sent back. Their notes go into the project, beside your text.')}</p>
+        <p className="picker-sub">{t('picker.collectSub', 'Add the .flreview files your readers sent back or a feedback .json file from app.fleshnote.org. Their notes go into the project, beside your text.')}</p>
       </div>
 
       <div className="picker-collect-stack">
@@ -62,11 +63,13 @@ export default function CollectHome({ projects, workspacePath, onImport }) {
           onDrop={(e) => {
             e.preventDefault()
             setDropActive(false)
-            const paths = [...(e.dataTransfer?.files || [])].map((f) => window.api.getPathForFile(f)).filter((p) => p && p.toLowerCase().endsWith('.flreview'))
+            const paths = [...(e.dataTransfer?.files || [])]
+              .map((f) => window.api.getPathForFile(f))
+              .filter((p) => p && /\.(flreview|json)$/i.test(p))
             if (paths.length) add(paths)
           }}
         >
-          <div className="picker-drop-title">{t('picker.collectDrop', 'Drop returned review files here')}</div>
+          <div className="picker-drop-title">{t('picker.collectDrop', 'Drop returned .flreview or feedback .json files here')}</div>
           <button type="button" className="picker-ghost-btn" onClick={browse}>
             {t('picker.collectAdd', 'Choose files')}
           </button>

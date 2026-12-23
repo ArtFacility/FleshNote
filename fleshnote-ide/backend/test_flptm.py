@@ -655,6 +655,16 @@ class FlptmTests(unittest.TestCase):
             off_payload = flptm.decode_flptm(f.read())
         self.assertFalse(any(fr.get("k") == "mid" for fr in off_payload["chapters"][0]["frames"]))
 
+    def test_html_export_includes_full_sha256_tsa_seals_ui(self):
+        out_html = os.path.join(self.root, "verifiable.html")
+        flptm.export_flptm(self.proj, dest_path=out_html, chapter_id="1", mode="verifiable", export_format="html")
+        with open(out_html, encoding="utf-8") as f:
+            html_text = f.read()
+        self.assertIn("TSA Seals (SHA-256)", html_text)
+        self.assertIn("Verify at fleshnote.org", html_text)
+        self.assertIn("seal-hash", html_text)
+        self.assertNotIn("https://", html_text.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

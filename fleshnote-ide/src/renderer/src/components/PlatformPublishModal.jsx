@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { editorHtmlToFolioBody } from '../utils/folioBody'
 import { matchChaptersToRemote, parsePlatformLink } from '../utils/platformSync'
+import { maybeOpenPlatformAction } from '../utils/platformErrors'
 
 const FALLBACK_GENRES = [
   'fantasy', 'science_fiction', 'romance', 'mystery', 'thriller', 'horror',
@@ -118,6 +119,7 @@ export default function PlatformPublishModal({
       const res = await window.api.platformListWorks?.()
       if (!isAlive()) return
       if (res?.status !== 'ok') {
+        maybeOpenPlatformAction(res, status?.base_url)
         setWorksError(res?.message || t('platformPublish.loadWorksFailed', 'Could not load projects.'))
         return
       }
@@ -259,6 +261,7 @@ export default function PlatformPublishModal({
         setStatus(st || { logged_in: true, user: res.user, base_url: res.base_url })
         await loadWorksAndTaxonomy(savedLink)
       } else if (res?.status && res.status !== 'cancelled') {
+        maybeOpenPlatformAction(res, status?.base_url)
         setAuthError(
           res.message ||
             (res.status === 'timeout'
@@ -306,6 +309,7 @@ export default function PlatformPublishModal({
           format: newFormat,
         })
         if (created?.status !== 'ok' || !created?.work?.id) {
+          maybeOpenPlatformAction(created, status?.base_url)
           setPublishError(created?.message || t('platformPublish.createWorkFailed', 'Could not create project.'))
           return
         }
@@ -344,6 +348,7 @@ export default function PlatformPublishModal({
       })
 
       if (pubRes?.status !== 'ok') {
+        maybeOpenPlatformAction(pubRes, status?.base_url)
         setPublishError(pubRes?.message || t('platformPublish.publishFailed', 'Publish failed.'))
         return
       }

@@ -596,7 +596,7 @@ function CharacterTimelineTab({ projectPath, chapters, entities, characters, pro
     useEffect(() => {
         if (!initialized) return;
         const selected = displayEntities.map(e => ({
-            type: e.type === "character" ? "character" : e.type === "location" ? "location" : e.type === "group" ? "group" : "lore_entity",
+            type: e.type,
             id: e.id,
         }));
         persistState('timeline_selected_entities', JSON.stringify(selected), 'json');
@@ -614,9 +614,14 @@ function CharacterTimelineTab({ projectPath, chapters, entities, characters, pro
             try { savedEntities = JSON.parse(savedEntities); } catch { savedEntities = null; }
         }
         if (Array.isArray(savedEntities) && savedEntities.length > 0) {
-            const valid = savedEntities
-                .filter(se => entities.find(e => e.type === se.type && e.id === se.id))
-                .map(se => ({ type: se.type, id: se.id }));
+            const valid = [];
+            for (const se of savedEntities) {
+                const match = entities.find(e =>
+                    (e.type === se.type || (se.type === "lore_entity" && e.type === "lore")) &&
+                    String(e.id) === String(se.id)
+                );
+                if (match) valid.push({ type: match.type, id: match.id });
+            }
             if (valid.length > 0) {
                 setVisibleIds(valid);
                 setInitialized(true);

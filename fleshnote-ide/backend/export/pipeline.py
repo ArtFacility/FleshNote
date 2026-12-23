@@ -12,11 +12,12 @@ import export.render_txt as render_txt
 import export.render_md as render_md
 import export.render_html as render_html
 import export.render_ao3 as render_ao3
+import export.render_royalroad as render_royalroad
 import export.render_docx as render_docx
 import export.render_pdf as render_pdf
 import export.render_epub as render_epub
 
-FORMATS = ("txt", "md", "html", "ao3", "docx", "pdf", "epub")
+FORMATS = ("txt", "md", "html", "ao3", "royalroad", "docx", "pdf", "epub")
 
 
 _PLAIN_PREVIEW_CSS = (
@@ -116,11 +117,13 @@ class ExportPipeline:
         if fmt == "txt":
             return render_txt.render(title, author, chapters)
         if fmt == "md":
-            return render_md.render(title, author, chapters, content_mode)
+            return render_md.render(title, author, chapters, content_mode, proof_url=proof_url)
         if fmt == "html":
             return render_html.document(title, author, chapters, self.lang)
         if fmt == "ao3":
             return render_ao3.render(title, author, chapters, content_mode, proof_url=proof_url)
+        if fmt == "royalroad":
+            return render_royalroad.render(title, author, chapters, content_mode, proof_url=proof_url)
         if fmt == "docx":
             return render_docx.render(title, author, chapters, content_mode, overrides, book_ready,
                                       word_count=self.word_count(chapters))
@@ -130,7 +133,7 @@ class ExportPipeline:
                                      word_count=self.word_count(chapters), cover_png=cover)
         if fmt == "epub":
             ident = "urn:uuid:%s" % self.project_id if self.project_id else None
-            return render_epub.render(title, author, chapters, self.lang, ident, self.cover_png())
+            return render_epub.render(title, author, chapters, self.lang, ident, self.cover_png(), proof_url=proof_url)
         raise ValueError("Unknown export format: %s" % fmt)
 
     def get_preview(self, content_mode: str, fmt: str = "html", overrides=None, chapter_ids=None,
@@ -150,6 +153,10 @@ class ExportPipeline:
             text = self.render(content_mode, fmt, chapters=chapters, proof_url=proof_url)
             title = chapters[0].title if len(chapters) == 1 else ""
             return render_ao3.preview_document(text, chapter_title=title, lang=self.lang)
+        if fmt == "royalroad":
+            text = self.render(content_mode, fmt, chapters=chapters, proof_url=proof_url)
+            title = chapters[0].title if len(chapters) == 1 else ""
+            return render_royalroad.preview_document(text, chapter_title=title, lang=self.lang)
         return render_html.document(self.project_title, self.author_name, chapters, self.lang)
 
     def render_raw(self, content_mode: str, fmt: str, overrides=None, chapter_ids=None,
@@ -172,9 +179,9 @@ class ExportPipeline:
         """A new file in the project's exports folder; never overwrites an earlier export."""
         slug = re.sub(r"[^A-Z0-9_\-]+", "_", self.project_title, flags=re.IGNORECASE).strip("_") or "export"
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        if fmt == "ao3":
+        if fmt in ("ao3", "royalroad"):
             ext = "html"
-            base = "%s_%s_ao3_%s" % (slug, content_mode, stamp)
+            base = "%s_%s_%s_%s" % (slug, content_mode, fmt, stamp)
         else:
             ext = fmt
             base = "%s_%s_%s" % (slug, content_mode, stamp)

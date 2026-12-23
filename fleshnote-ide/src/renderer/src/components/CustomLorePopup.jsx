@@ -84,6 +84,11 @@ export default function CustomLorePopup({
         }
       }
 
+      await window.api?.updateStat?.({
+        project_path: projectPath,
+        stat_key: 'new_entities',
+        increment_by: 1
+      })
       onCreated?.(data.entity)
       onClose()
     } catch (err) {

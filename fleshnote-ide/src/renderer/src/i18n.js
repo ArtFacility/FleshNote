@@ -20,6 +20,8 @@ i18n
     .init({
         lng: 'en',
         fallbackLng: 'en',
+        // Weblate writes untranslated strings as "": show the English instead of an empty label
+        returnEmptyString: false,
         interpolation: {
             escapeValue: false // React already escapes by default
         }

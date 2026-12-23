@@ -119,6 +119,8 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
   const [glowState, setGlowState] = useState(null)
   const [kamikazeFlash, setKamikazeFlash] = useState(false)
   const [pasteFlash, setPasteFlash] = useState(false)
+  const [showSeals, setShowSeals] = useState(false)
+  const [copiedHash, setCopiedHash] = useState('')
 
   const simTimerRef = useRef(null)
   const activeParaRef = useRef(null)
@@ -660,6 +662,44 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
   const totals = book.totals || {}
   const activeChapter = chapters[chapterIdx] || null
 
+  const chapterSeals = useMemo(() => {
+    if (!activeChapter) return []
+    const sessIdx = new Map()
+    ;(activeChapter.sessions || []).forEach((s, idx) => {
+      if (s?.id) sessIdx.set(s.id, idx + 1)
+    })
+    const receipts = Array.isArray(activeChapter?.proof?.receipts) ? activeChapter.proof.receipts : []
+    if (receipts.length > 0) {
+      return receipts
+        .filter((r) => r && r.hash)
+        .map((r, i) => ({
+          id: `${r.s || i}-${r.hash}`,
+          label: sessIdx.has(r.s) ? `#${sessIdx.get(r.s)}` : (r.s || `#${i + 1}`),
+          hash: String(r.hash),
+          status: r.status || 'pending',
+          time: r.server_time || r.client_time || '',
+        }))
+    }
+    return (activeChapter.sessions || [])
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => Boolean(s?.h))
+      .map(({ s, idx }) => ({
+        id: `${s.id || idx}-${s.h}`,
+        label: `#${idx + 1}`,
+        hash: String(s.h),
+        status: 'local',
+        time: s.t1 || s.t0 || '',
+      }))
+  }, [activeChapter])
+
+  const copySealText = async (key, text) => {
+    try {
+      await navigator.clipboard?.writeText(text)
+      setCopiedHash(key)
+      setTimeout(() => setCopiedHash((cur) => (cur === key ? '' : cur)), 1800)
+    } catch { /* ignore */ }
+  }
+
   return (
     <div style={{
       flex: 1,
@@ -735,15 +775,21 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
             </select>
           )}
 
-          <span style={{
-            fontSize: 11,
-            fontFamily: 'var(--font-mono)',
-            padding: '4px 8px',
-            borderRadius: 4,
-            ...trustPill.style,
-          }}>
+          <button
+            type="button"
+            onClick={() => chapterSeals.length > 0 && setShowSeals((v) => !v)}
+            title={chapterSeals.length > 0 ? t('pentimento.viewSealsHint', 'Toggle SHA-256 TSA seals') : undefined}
+            style={{
+              fontSize: 11,
+              fontFamily: 'var(--font-mono)',
+              padding: '4px 8px',
+              borderRadius: 4,
+              cursor: chapterSeals.length > 0 ? 'pointer' : 'default',
+              ...trustPill.style,
+            }}
+          >
             {trustPill.text}
-          </span>
+          </button>
 
           <span style={{ flex: 1 }} />
           {hudFocus && <FocusFlagBadge focus={hudFocus} />}
@@ -959,6 +1005,83 @@ export default function FlptmPlayer({ payload, fileName, verification, onClose }
           {verification?.issues?.length > 0 && (
             <div style={{ marginTop: 8, fontSize: 10, fontFamily: 'var(--font-mono)', color: '#f08a80', lineHeight: 1.4 }}>
               {verification.issues[0]}
+            </div>
+          )}
+          {chapterSeals.length > 0 && (
+            <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => setShowSeals((v) => !v)}
+                  style={{
+                    background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                    fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--accent-amber)',
+                    letterSpacing: '.04em', textAlign: 'start',
+                  }}
+                >
+                  {showSeals ? '▾' : '▸'} {t('pentimento.tsaSealsTitle', 'TSA Seals (SHA-256)')} ({chapterSeals.length})
+                </button>
+                <a
+                  href="https://fleshnote.org"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-tertiary)', textDecoration: 'underline' }}
+                >
+                  fleshnote.org
+                </a>
+              </div>
+              {showSeals && (
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 240, overflowY: 'auto' }}>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      onClick={() => copySealText('__all__', chapterSeals.map((s) => `${s.label} ${s.hash}`).join('\n'))}
+                      style={{
+                        background: 'transparent', border: '1px solid var(--border-subtle)', borderRadius: 3,
+                        padding: '2px 7px', fontFamily: 'var(--font-mono)', fontSize: 9,
+                        color: 'var(--text-secondary)', cursor: 'pointer',
+                      }}
+                    >
+                      {copiedHash === '__all__' ? t('pentimento.copied', 'Copied') : t('pentimento.copyAllSeals', 'Copy all')}
+                    </button>
+                  </div>
+                  {chapterSeals.map((seal) => (
+                    <div
+                      key={seal.id}
+                      style={{
+                        padding: '6px 8px',
+                        background: 'var(--bg-deep)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 3,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-tertiary)' }}>
+                        <span>{seal.label} · {seal.status}</span>
+                        <span>{seal.time ? fmtDate(seal.time) : ''}</span>
+                      </div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, lineHeight: 1.35, color: 'var(--text-primary)', wordBreak: 'break-all', userSelect: 'all' }}>
+                        {seal.hash}
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          onClick={() => copySealText(seal.id, seal.hash)}
+                          style={{
+                            background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                            fontFamily: 'var(--font-mono)', fontSize: 9,
+                            color: copiedHash === seal.id ? 'var(--accent-green)' : 'var(--accent-amber)',
+                          }}
+                        >
+                          {copiedHash === seal.id ? t('pentimento.copied', 'Copied') : t('pentimento.copySeal', 'Copy SHA-256')}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

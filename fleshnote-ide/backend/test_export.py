@@ -11,9 +11,14 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 import docx
 from lxml import etree
@@ -63,6 +68,7 @@ class ExportTests(unittest.TestCase):
         yield "md", o["md"]
         yield "html", o["html"]
         yield "ao3", o["ao3"]
+        yield "royalroad", o["royalroad"]
         yield "pdf", o["pdf"]
         yield "pdf-ms", o["pdf-ms"]
         yield "docx", docx_text(o["docx"])
@@ -367,6 +373,55 @@ class ParserTests(unittest.TestCase):
     def test_mention_and_unknown_tags_keep_their_text(self):
         blocks = parse_blocks('<p>Ask <span data-type="mention" data-id="1">@Mara</span> <mark>now</mark>.</p>')
         self.assertEqual(blocks[0].plain, "Ask @Mara now.")
+
+    def test_ao3_switches_list_kind_at_same_depth(self):
+        from export import render_ao3
+        ch = build_chapter(
+            "Lists",
+            "<ul><li><p>bullet one</p></li></ul><ol><li><p>num one</p></li></ol><ul><li><p>bullet two</p></li></ul>",
+            [],
+        )
+        html_out = render_ao3.render("Book", "Author", [ch])
+        self.assertIn("<ul>\n<li>bullet one</li>\n</ul>\n<ol>\n<li>num one</li>\n</ol>\n<ul>\n<li>bullet two</li>\n</ul>", html_out)
+
+    def test_list_item_preserves_spaces_around_inline_tags(self):
+        from export import render_ao3, render_md, render_txt
+        ch = build_chapter("Inline List", "<ul><li>plain <em>em</em> tail</li><li><em>a</em> <strong>b</strong></li></ul>", [])
+        self.assertIn("<li>plain <em>em</em> tail</li>", render_ao3.render("B", "A", [ch]))
+        self.assertIn("<li><em>a</em> <strong>b</strong></li>", render_ao3.render("B", "A", [ch]))
+        self.assertIn("- plain *em* tail", render_md.render("B", "A", [ch], "prose"))
+        self.assertIn("- plain em tail", render_txt.render("B", "A", [ch]))
+        self.assertIn("- a b", render_txt.render("B", "A", [ch]))
+
+    def test_royalroad_render_switches_lists_and_adds_proof_footer(self):
+        from export import render_royalroad
+        ch = build_chapter(
+            "RR Ch",
+            "<ul><li>one</li></ul><ol><li>two</li></ol><p>---</p><p><u>under</u></p>",
+            ["Note 1"],
+        )
+        out = render_royalroad.render("Book", "Author", [ch], "prose", proof_url="https://app.fleshnote.org/p/abc")
+        self.assertIn("<ul>\n<li>one</li>\n</ul>\n<ol>\n<li>two</li>\n</ol>", out)
+        self.assertIn("<hr />", out)
+        self.assertIn("<u>under</u>", out)
+        self.assertIn('style="text-align: center;"', out)
+        self.assertIn("https://app.fleshnote.org/p/abc", out)
+        bad = render_royalroad.render("Book", "Author", [ch], "prose", proof_url="javascript:alert(1)")
+        self.assertNotIn("javascript:", bad)
+
+    def test_markdown_and_epub_support_optional_proof_footer(self):
+        from export import render_epub, render_md
+        ch = build_chapter("Ch 1", "<p>Body.</p>", [])
+        md_with = render_md.render("Book", "Author", [ch], "prose", proof_url="https://app.fleshnote.org/p/xyz")
+        self.assertIn("[View Pentimento writing replay & proof](https://app.fleshnote.org/p/xyz)", md_with)
+        md_bad = render_md.render("Book", "Author", [ch], "prose", proof_url="ftp://bad.example/p")
+        self.assertNotIn("ftp://", md_bad)
+
+        epub_bytes = render_epub.render("Book", "Author", [ch], "en", proof_url="https://app.fleshnote.org/p/xyz")
+        files = epub_text(epub_bytes)
+        title_xhtml = next(v for k, v in files.items() if "title" in k)
+        etree.fromstring(title_xhtml.encode("utf-8"))
+        self.assertIn("https://app.fleshnote.org/p/xyz", title_xhtml)
 
 
 if __name__ == "__main__":

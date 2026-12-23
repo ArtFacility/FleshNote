@@ -819,6 +819,11 @@ export default function EntityManager({ entities, characters, chapters, projectP
             }
             setCreatingInTab(null);
             if (created) {
+                window.api.updateStat?.({
+                    project_path: projectPath,
+                    stat_key: activeTab === 'twists' ? 'new_twists' : 'new_entities',
+                    increment_by: 1,
+                });
                 handleInspectorUpdated();
                 setInspectedEntity(created);
             }

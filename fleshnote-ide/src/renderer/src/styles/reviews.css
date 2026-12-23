@@ -277,7 +277,69 @@
   color: var(--text-secondary);
 }
 .reviews-panel { display: flex; flex-direction: column; gap: 8px; }
-.reviews-toolbar { display: flex; justify-content: flex-end; }
+.reviews-toolbar { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.reviews-pull-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.reviews-pull-status.is-error { border-color: var(--accent-red); color: var(--accent-red); }
+.reviews-filter-bar { display: flex; flex-wrap: wrap; gap: 5px; }
+.reviews-filter-pill {
+  padding: 3px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+.reviews-filter-pill.on {
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+  background: var(--accent-amber-dim);
+}
+.reviews-score-text {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+.send-review-online-card {
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.send-review-account-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.send-review-online-link-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-top: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+.send-review-link-box { display: flex; flex-direction: column; gap: 8px; }
 .reviews-text-btn {
   background: none;
   border: none;

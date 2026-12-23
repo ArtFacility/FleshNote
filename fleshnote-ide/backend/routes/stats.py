@@ -273,14 +273,14 @@ def get_stats(req: ProjectPath):
     # Hourly
     cursor.execute("""
         SELECT 
-            strftime('%Y-%m-%d %H:00:00', timestamp) as log_date,
+            strftime('%Y-%m-%d %H:00:00', timestamp, 'localtime') as log_date,
             SUM(new_words) as new_words,
             SUM(deleted_words) as deleted_words,
             SUM(new_entities) as new_entities,
             SUM(deleted_entities) as deleted_entities,
             SUM(new_twists) as new_twists
         FROM stat_logs
-        GROUP BY strftime('%Y-%m-%d %H:00:00', timestamp)
+        GROUP BY strftime('%Y-%m-%d %H:00:00', timestamp, 'localtime')
         ORDER BY log_date ASC
     """)
     hourly_logs = [dict(row) for row in cursor.fetchall()]
@@ -288,14 +288,14 @@ def get_stats(req: ProjectPath):
     # Daily
     cursor.execute("""
         SELECT 
-            DATE(timestamp) as log_date,
+            DATE(timestamp, 'localtime') as log_date,
             SUM(new_words) as new_words,
             SUM(deleted_words) as deleted_words,
             SUM(new_entities) as new_entities,
             SUM(deleted_entities) as deleted_entities,
             SUM(new_twists) as new_twists
         FROM stat_logs
-        GROUP BY DATE(timestamp)
+        GROUP BY DATE(timestamp, 'localtime')
         ORDER BY log_date ASC
     """)
     daily_logs = [dict(row) for row in cursor.fetchall()]
@@ -303,14 +303,14 @@ def get_stats(req: ProjectPath):
     # Monthly
     cursor.execute("""
         SELECT 
-            strftime('%Y-%m', timestamp) as log_date,
+            strftime('%Y-%m', timestamp, 'localtime') as log_date,
             SUM(new_words) as new_words,
             SUM(deleted_words) as deleted_words,
             SUM(new_entities) as new_entities,
             SUM(deleted_entities) as deleted_entities,
             SUM(new_twists) as new_twists
         FROM stat_logs
-        GROUP BY strftime('%Y-%m', timestamp)
+        GROUP BY strftime('%Y-%m', timestamp, 'localtime')
         ORDER BY log_date ASC
     """)
     monthly_logs = [dict(row) for row in cursor.fetchall()]
@@ -389,10 +389,19 @@ def update_stat(req: StatUpdateRequest):
             
             import datetime
             update_existing = False
-            if last_log:
-                log_time = datetime.datetime.fromisoformat(last_log["timestamp"])
-                if (datetime.datetime.utcnow() - log_time).total_seconds() < 60:
-                    update_existing = True
+            if last_log and last_log["timestamp"]:
+                try:
+                    raw_ts = str(last_log["timestamp"]).strip().replace(" ", "T")
+                    if raw_ts.endswith(("Z", "z")):
+                        raw_ts = raw_ts[:-1] + "+00:00"
+                    log_time = datetime.datetime.fromisoformat(raw_ts)
+                    if log_time.tzinfo is not None:
+                        log_time = log_time.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                    if 0 <= (now_utc - log_time).total_seconds() < 60:
+                        update_existing = True
+                except ValueError:
+                    update_existing = False
                     
             if update_existing:
                 # Dynamically update the specific column

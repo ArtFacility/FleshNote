@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { findSimilarProofs } from '../utils/platformSync'
+import { maybeOpenPlatformAction } from '../utils/platformErrors'
 
 const mono = { fontFamily: 'var(--font-mono)' }
 
@@ -94,6 +95,7 @@ export default function PlatformProofModal({
       const res = await window.api.platformListProofs()
       if (!isAlive()) return
       if (res?.status !== 'ok') {
+        maybeOpenPlatformAction(res, status?.base_url)
         setProofsError(res?.message || t('platformProof.loadProofsFailed', 'Could not load replays.'))
         setPool(null)
         setSimilar([])
@@ -174,6 +176,7 @@ export default function PlatformProofModal({
         setStatus(st || { logged_in: true, user: res.user, base_url: res.base_url })
         await loadProofs()
       } else if (res?.status && res.status !== 'cancelled') {
+        maybeOpenPlatformAction(res, status?.base_url)
         setAuthError(
           res.message ||
             (res.status === 'timeout'
@@ -212,6 +215,7 @@ export default function PlatformProofModal({
         replace_proof_id: modeChoice === 'replace' && replaceTargetId ? replaceTargetId : null,
       })
       if (res?.status !== 'ok') {
+        maybeOpenPlatformAction(res, status?.base_url)
         setUploadError(res?.message || t('platformProof.uploadFailed', 'Upload failed.'))
         return
       }

@@ -50,6 +50,9 @@ const uploadAll = (files: File[]): Promise<string[]> => Promise.all(files.map((f
 
 const MANUSCRIPTS: Filter[] = [{ name: 'Manuscripts', extensions: ['txt', 'md', 'docx'] }]
 const REVIEWS: Filter[] = [{ name: 'FleshNote Review', extensions: ['flreview'] }]
+const REVIEW_IMPORTS: Filter[] = [
+  { name: 'FleshNote Review / Feedback', extensions: ['flreview', 'json'] }
+]
 const IMAGES: Filter[] = [
   { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'] }
 ]
@@ -407,7 +410,7 @@ export const webHandlers = {
     try {
       let files: string[] = payload?.paths || []
       if (!files.length) {
-        files = await uploadAll(await pick({ multiple: true, filters: REVIEWS }))
+        files = await uploadAll(await pick({ multiple: true, filters: REVIEW_IMPORTS }))
         if (!files.length) return { status: 'cancelled' }
       }
       return await backendPost('/api/review/import', {
@@ -419,7 +422,7 @@ export const webHandlers = {
     }
   },
   'api:pickReviewFiles': async () => {
-    const paths = await uploadAll(await pick({ multiple: true, filters: REVIEWS }))
+    const paths = await uploadAll(await pick({ multiple: true, filters: REVIEW_IMPORTS }))
     return paths.length ? { status: 'ok', paths } : { status: 'cancelled' }
   },
 
@@ -466,6 +469,9 @@ export const webHandlers = {
   'platform:deleteProof': platformDesktopOnly,
   'platform:publishFlptm': platformDesktopOnly,
   'platform:publishChapters': platformDesktopOnly,
+  'platform:listReviewProjects': platformDesktopOnly,
+  'platform:sendReview': platformDesktopOnly,
+  'platform:pullFeedback': platformDesktopOnly,
   'platform:openUrl': async (_e: unknown, rawUrl: string) => {
     try {
       const parsed = new URL(String(rawUrl || ''))

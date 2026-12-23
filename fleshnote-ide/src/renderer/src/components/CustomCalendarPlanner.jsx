@@ -114,6 +114,9 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
     const [loading, setLoading] = useState(true);
     const [dirty, setDirty] = useState(false);
     const [saved, setSaved] = useState(false);
+    const [pendingRenameCount, setPendingRenameCount] = useState(0);
+    const [renamingDates, setRenamingDates] = useState(false);
+    const [renameDoneCount, setRenameDoneCount] = useState(null);
 
     // Editable state
     const [epochLabel, setEpochLabel] = useState("");
@@ -134,8 +137,11 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
         window.api.getCalendarConfig(projectPath)
             .then(res => {
                 const cfg = res.config || {};
+                const loadedMonths = Array.isArray(cfg.months) ? cfg.months : EARTH_DEFAULTS.months;
                 setEpochLabel(cfg.epoch_label || "");
-                setMonths(Array.isArray(cfg.months) ? cfg.months : EARTH_DEFAULTS.months);
+                setMonths(loadedMonths.map(m => ({ ...m, _origName: m.name })));
+                setPendingRenameCount(0);
+                setRenameDoneCount(null);
                 setDaysPerWeek(parseInt(cfg.days_per_week) || 7);
                 setWeekDayNames(Array.isArray(cfg.week_day_names) ? cfg.week_day_names : EARTH_DEFAULTS.week_day_names);
                 setSeasons(Array.isArray(cfg.seasons) ? cfg.seasons : EARTH_DEFAULTS.seasons);
@@ -147,12 +153,25 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
             .finally(() => setLoading(false));
     }, [projectPath]);
 
+    const computeRenames = useCallback((list) => {
+        const map = {};
+        for (const m of list || []) {
+            const oldName = String(m._origName || "").trim();
+            const newName = String(m.name || "").trim();
+            if (oldName && newName && oldName.toLowerCase() !== newName.toLowerCase()) {
+                map[oldName] = newName;
+            }
+        }
+        return map;
+    }, []);
+
     // ── Debounced auto-save ──────────────────────────────
-    const save = useCallback((updates) => {
+    const save = useCallback((updates, currentMonths) => {
         if (!projectPath) return;
         clearTimeout(saveTimerRef.current);
         setDirty(true);
         setSaved(false);
+        setRenameDoneCount(null);
         saveTimerRef.current = setTimeout(async () => {
             try {
                 await window.api.updateCalendarConfig({
@@ -163,16 +182,27 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
                 setSaved(true);
                 onCalendarChanged?.();
                 setTimeout(() => setSaved(false), 2000);
+                const renames = computeRenames(currentMonths);
+                if (Object.keys(renames).length > 0 && window.api?.renameCalendarMonths) {
+                    const check = await window.api.renameCalendarMonths({
+                        project_path: projectPath,
+                        renames,
+                        dry_run: true,
+                    });
+                    setPendingRenameCount(check?.count || 0);
+                } else {
+                    setPendingRenameCount(0);
+                }
             } catch (err) {
                 console.error("Failed to save calendar config:", err);
             }
         }, 800);
-    }, [projectPath, onCalendarChanged]);
+    }, [projectPath, onCalendarChanged, computeRenames]);
 
     // ── Helper to update + save ─────────────────────────
     const buildUpdates = useCallback(() => ({
         epoch_label: epochLabel,
-        months,
+        months: months.map(({ name, days }) => ({ name, days })),
         days_per_week: String(daysPerWeek),
         week_day_names: weekDayNames,
         seasons,
@@ -195,7 +225,7 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
     };
 
     const addMonth = () => {
-        setMonths(prev => [...prev, { name: t('calendar.defaultMonthName', 'Month {{n}}', { n: prev.length + 1 }), days: 30 }]);
+        setMonths(prev => [...prev, { name: t('calendar.defaultMonthName', 'Month {{n}}', { n: prev.length + 1 }), days: 30, _origName: '' }]);
     };
 
     const removeMonth = (idx) => {
@@ -245,7 +275,8 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
     // ── Reset to Earth defaults ──────────────────────────
     const resetToEarth = () => {
         setEpochLabel(EARTH_DEFAULTS.epoch_label);
-        setMonths([...EARTH_DEFAULTS.months]);
+        setMonths(EARTH_DEFAULTS.months.map(m => ({ ...m, _origName: m.name })));
+        setPendingRenameCount(0);
         setDaysPerWeek(EARTH_DEFAULTS.days_per_week);
         setWeekDayNames([...EARTH_DEFAULTS.week_day_names]);
         setSeasons(EARTH_DEFAULTS.seasons.map(s => ({ ...s })));
@@ -259,9 +290,38 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
     useEffect(() => {
         if (loading) return;
         if (!hasLoaded.current) { hasLoaded.current = true; return; }
-        save(buildUpdatesRef.current());
+        save(buildUpdatesRef.current(), months);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [epochLabel, months, daysPerWeek, weekDayNames, seasons, storyStartYear, storyStartMonth, storyStartDay, loading]);
+
+    const applyMonthRenames = async () => {
+        const renames = computeRenames(months);
+        if (!Object.keys(renames).length || !window.api?.renameCalendarMonths) {
+            setPendingRenameCount(0);
+            return;
+        }
+        setRenamingDates(true);
+        try {
+            const res = await window.api.renameCalendarMonths({
+                project_path: projectPath,
+                renames,
+                dry_run: false,
+            });
+            setMonths(prev => prev.map(m => ({ ...m, _origName: m.name })));
+            setPendingRenameCount(0);
+            setRenameDoneCount(res?.updated ?? 0);
+            onCalendarChanged?.();
+        } catch (err) {
+            console.error("Failed to rewrite dates for renamed months:", err);
+        } finally {
+            setRenamingDates(false);
+        }
+    };
+
+    const dismissMonthRenames = () => {
+        setMonths(prev => prev.map(m => ({ ...m, _origName: m.name })));
+        setPendingRenameCount(0);
+    };
 
     // ── Computed ─────────────────────────────────────────
     const totalDaysPerYear = useMemo(() => calDaysPerYear({ months }), [months]);
@@ -402,6 +462,32 @@ export default function CustomCalendarPlanner({ projectPath, onCalendarChanged, 
                         {" \u00B7 "}{months.length} {months.length === 1 ? t('calendar.monthSingular', 'month') : t('calendar.monthPlural', 'months')}
                     </span>
                 </div>
+
+                {pendingRenameCount > 0 && (
+                    <div style={{
+                        display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between",
+                        gap: 10, padding: "10px 12px", marginBottom: 12,
+                        background: "rgba(212,160,56,0.08)", border: `1px solid ${T.amberDim}`,
+                    }}>
+                        <span style={{ fontSize: 12, color: T.text }}>
+                            {t('calendar.renameDatesPrompt', '{{count}} saved date(s) still use the old month name. Update them to match?', { count: pendingRenameCount })}
+                        </span>
+                        <div style={{ display: "flex", gap: 8 }}>
+                            <button type="button" style={btnSmall} disabled={renamingDates} onClick={dismissMonthRenames}>
+                                {t('calendar.keepOldDates', 'Keep old names')}
+                            </button>
+                            <button type="button" style={btnAccent} disabled={renamingDates} onClick={applyMonthRenames}>
+                                {renamingDates ? t('calendar.updatingDates', 'Updating…') : t('calendar.updateDates', 'Update dates')}
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {renameDoneCount !== null && (
+                    <div style={{ fontSize: 11, fontFamily: T.mono, color: T.green, marginBottom: 10 }}>
+                        {t('calendar.renameDatesDone', 'Updated {{count}} saved date(s).', { count: renameDoneCount })}
+                    </div>
+                )}
 
                 {/* Month list header */}
                 <div style={{ display: "grid", gridTemplateColumns: "32px 1fr 80px 32px", gap: 8, marginBottom: 6, padding: "0 2px" }}>

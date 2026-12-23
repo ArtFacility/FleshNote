@@ -163,6 +163,11 @@ export default function GroupActionPopup({
           founded_date: foundedDate || null
         })
         if (res?.group) {
+          await window.api?.updateStat?.({
+            project_path: projectPath,
+            stat_key: 'new_entities',
+            increment_by: 1
+          })
           onSuccess?.({ action: 'createGroup', group: res.group })
         }
       } else if (mode === 'linkGroup') {

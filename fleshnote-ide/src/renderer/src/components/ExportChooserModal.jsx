@@ -76,8 +76,8 @@ export default function ExportChooserModal({ isOpen, onClose, projectPath, proje
                 desc={t('exportChooser.manuscriptDesc', 'Export the manuscript itself — DOCX, PDF, EPUB and other book formats, with content and formatting options.')} />
               {onPickReview && (
                 <OptionCard icon={OptionIcons.review} onClick={() => { reset(); onPickReview() }}
-                  title={t('exportChooser.reviewTitle', 'Review copy for a beta reader')}
-                  desc={t('exportChooser.reviewDesc', 'A file a reader opens in FleshNote to leave notes on your chapters, then sends back to you.')} />
+                  title={t('exportChooser.reviewTitle', 'Local review file (.flreview)')}
+                  desc={t('exportChooser.reviewDesc', 'Save a standalone .flreview file a reader opens in FleshNote IDE to leave notes, then sends back to you.')} />
               )}
               <OptionCard icon={OptionIcons.project} onClick={() => { reset(); setStep('project') }}
                 title={t('exportChooser.projectTitle', 'Full project')}

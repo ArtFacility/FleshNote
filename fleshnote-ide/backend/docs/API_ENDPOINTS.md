@@ -972,6 +972,7 @@ Defined in `backend/routes/calendar.py` and `backend/routes/world_times.py`.
 
 - `POST /api/project/calendar/config/get`: Retrieves the custom world-building calendar configuration (months, days, seasons).
 - `POST /api/project/calendar/config/update`: Updates calendar structure keys.
+- `POST /api/project/calendar/rename-months`: `{ project_path, renames, dry_run? }` — counts or atomically rewrites saved world-date strings across chapters, characters, groups, memberships, weather states, knowledge states, relationships, world_times, and image_references when calendar months are renamed (and logs updates to `change_log`).
 - `POST /api/project/calendar/age`: Computes a character's exact age in years based on a custom `birth_date` string and a target `current_date` string.
 - `POST /api/project/world-times/list`: Gets paragraph-level time overrides (flashbacks, memories) for a specific chapter.
 - `POST /api/project/world-times/create`: Creates a time override marker linked to a chapter.
@@ -1336,11 +1337,13 @@ backup on any error**.
 ## Manuscript export (`routes/export.py`, `export/`)
 
 ### `POST /api/project/export`
-Exports the selected chapters to a new file in the project's `exports/` folder: `{ project_path, content_mode: "prose" | "notes" | "full", format: "txt" | "md" | "html" | "ao3" | "docx" | "pdf" | "epub", book_ready, trim: "pocket" | "standard" | "large", font_size, gutter, outer, chapter_ids, proof_url? }` → `{ status, filepath, warnings? }`.
+Exports the selected chapters to a new file in the project's `exports/` folder: `{ project_path, content_mode: "prose" | "notes" | "full", format: "txt" | "md" | "html" | "ao3" | "royalroad" | "docx" | "pdf" | "epub", book_ready, trim: "pocket" | "standard" | "large", font_size, gutter, outer, chapter_ids, proof_url? }` → `{ status, filepath, warnings? }`.
 - `book_ready` applies to PDF and DOCX: a trim-size book (mirrored margins with `gutter` on the binding side, page numbers) when true, standard manuscript format (US Letter, 1-inch margins, 12 pt double-spaced, "Surname / TITLE / page" header) when false.
 - `ao3` emits an AO3-allowlisted HTML fragment (no `<style>`, `<script>`, `<span>`, `class=`, or `id=` attributes) saved as `{Title}_{mode}_ao3_{timestamp}.html`, optionally appending a plain Pentimento replay link when a valid `http(s)://` `proof_url` is supplied.
+- `royalroad` emits a TinyMCE-safe HTML fragment (`style="text-align: center;"`, `<u>`, `<hr />`) saved as `{Title}_{mode}_royalroad_{timestamp}.html` and supports rich clipboard copy (`text/html` + `text/plain`) plus optional `proof_url`.
+- `proof_url` is also accepted by `md` (appended as a Markdown link) and `epub` (appended on the title page XHTML).
 - Deleted chapters are never exported. `chapter_ids: null` means all chapters.
-- File names are `{Title}_{mode}_{timestamp}.{ext}` (or `{Title}_{mode}_ao3_{timestamp}.html` for AO3) and never overwrite an earlier export.
+- File names are `{Title}_{mode}_{timestamp}.{ext}` (or `{Title}_{mode}_{ao3|royalroad}_{timestamp}.html`) and never overwrite an earlier export.
 - **PDF:** the backend writes nothing. It answers `{ status: "print", filepath, html }`; the Electron main process prints `html` with Chromium (`printToPDF`, `preferCSSPageSize`) to `filepath` and returns `status: "success"` to the renderer.
 - `warnings` reports how many `#TODO` notes were left out.
 
@@ -1348,7 +1351,7 @@ Exports the selected chapters to a new file in the project's `exports/` folder: 
 Same body; `{ status, html }`: the PDF print document for the selected chapters, nothing written. The main process (`api:exportPrintPreview`) prints it in memory and hands the PDF bytes to the export window, which draws the real pages with pdf.js.
 
 ### `POST /api/project/export/preview`
-Same body (plus optional `all_chapters: bool`); `{ status, html, raw? }` showing the first selected chapter (HTML formats as the reading view; TXT and MD as plain text; `ao3` renders an AO3-styled reading preview in `html` and also returns the bare pasteable fragment in `raw` for one-click clipboard copy).
+Same body (plus optional `all_chapters: bool`); `{ status, html, raw? }` showing the first selected chapter (HTML formats as the reading view; TXT and MD as plain text; `ao3` and `royalroad` render reading previews in `html` and also return the pasteable fragment in `raw` for one-click clipboard copy).
 
 ## Book cover, alpha (`routes/cover.py`)
 
@@ -1385,7 +1388,7 @@ Writes a review file. `{ project_path, dest_path, scope: { entities, with_secret
 - With `expires_days` 0 you get a plain copy that never expires.
 
 ### `POST /api/review/open`
-What a review file shows without its key: `{ path }` → `{ status, path, peek: { sealed, title, desktop_id, author_label, reviewer_label, notes, finished_at, expires_at } }`. For locked copies, `reviewer_label` is `""` and `notes` is `null`.
+What a review or feedback file shows without its key: `{ path }` → `{ status, path, peek: { sealed, source, title, desktop_id, author_label, reviewer_label, notes, finished_at, expires_at } }`. Accepts `.flreview` (`fleshnote-review/1`, `fleshnote-review-sealed/1`) and platform feedback JSON exports (`fleshnote-feedback/1`). For locked copies, `reviewer_label` is `""` and `notes` is `null`.
 
 ### `POST /api/review/start`
 Starts or resumes reviewing: `{ path, store_dir }` → `{ status, path, package, resumed }`.
@@ -1406,7 +1409,10 @@ Writes the copy that goes back to the author and stamps `finished_at`: `{ path, 
 Deletes a working copy: `{ path, store_dir }`.
 
 ### `POST /api/review/import`
-Imports returned files into a project: `{ project_path, package_paths }` → `{ results: [{ path, status, id, reviewer_label, added, updated, unanchored, skipped }] }`. A file made from another project returns `status: "error", error: "wrong_project"` and imports nothing. See `received_reviews` / `review_notes` in DATABASE_SCHEMA.md.
+Imports returned `.flreview` files or `fleshnote-feedback/1` `.json` files exported from `app.fleshnote.org` into a project: `{ project_path, package_paths }` → `{ status, results: [{ path, status, id, reviewer_label, added, updated, unanchored, skipped }] }`. When a platform feedback file carries per-reviewer `link_id` or `reviewer_label` entries, each reviewer is imported into a separate `received_reviews` group. A file made from another project returns `status: "error", error: "wrong_project"` and imports nothing. See `received_reviews` / `review_notes` in DATABASE_SCHEMA.md.
+
+### `POST /api/review/import-payload`
+Imports an already-fetched `fleshnote-feedback/1` JSON payload (used by direct `app.fleshnote.org` feedback pulls): `{ project_path, payload, source? }` → `{ status, results }`.
 
 ### `POST /api/review/notes`
 `{ project_path }` → `{ reviews: [{ id, reviewer_label, finished_at, imported_at, scores }], notes: [...] }` (not deleted).
